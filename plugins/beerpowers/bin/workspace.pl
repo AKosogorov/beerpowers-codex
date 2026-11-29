@@ -727,6 +727,10 @@ if (!$doctor && !$machine_plan && length($ENV{BEERPOWERS_MEMORY_JSON} // '')) {
             $markdown =~ /\S/ && $markdown !~ /\x00|\{\{|<!--\s*\/?beerpowers:engine/;
         $markdown =~ s/\s+\z//;
         my $heading = $key eq 'projectMap' ? "## Карта по итогам разведки\n\n" : '';
+        if ($key eq 'ownersExtra' && $markdown =~ /\A\|[^\r\n]+\|(?:\r?\n|\z)/ &&
+            $markdown !~ /\A[^\n]*\n\|(?:[ \t]*:?-+:?[ \t]*\|)+\r?(?:\n|\z)/) {
+            $heading = "\n| Маркер | Владелец |\n|---|---|\n";
+        }
         $memory_slots{$slot_names{$key}} = $heading . encode('UTF-8', $markdown);
     }
     my $commands = exists $input->{commands} ? $input->{commands} : {};
