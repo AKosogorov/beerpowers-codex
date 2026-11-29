@@ -26,6 +26,24 @@ function put(root, path, content) {
   writeFileSync(join(root, path), content);
 }
 
+test('task-start keeps preview before preparation and shares one clean handoff for lean and feature', () => {
+  const source = readFileSync(new URL('../plugins/beerpowers/commands/task-start.md',import.meta.url),'utf8');
+  const sections = [...source.matchAll(/^## (.+)$/gm)].map(match => match[1].trim());
+  assert.deepEqual(sections.slice(-6), [
+    '1. Прочитать постановку','2. Разобрать','3. Подготовить артефакты',
+    '4. Завести ветки','5. Отчитаться','6. Передать работу',
+  ]);
+  const [analysis, rest] = source.split('## 3. Подготовить артефакты');
+  assert.match(analysis,/При preview закончи здесь/);
+  const handoff = rest.split('## 6. Передать работу')[1];
+  assert.match(handoff,/Trivial выполняет сам тимлид/);
+  assert.match(handoff,/fork_turns="none"/);
+  assert.match(handoff,/для обоих классов продолжай через \[team-lazy\]\(team-lazy\.md\)/);
+  const lazy = readFileSync(new URL('../plugins/beerpowers/commands/team-lazy.md',import.meta.url),'utf8');
+  assert.match(lazy, /Для lean подними одного исполнителя/);
+  assert.doesNotMatch(source,/BEERPOWERS_(?:TASK_JSON|GIT_TASKS|TRACKER_DIGESTS|GIT_PLAN)|feature-state\.json/);
+});
+
 test('local marketplace package from a temporary versioned cache (Desktop installer excluded)', async t => {
   const temp = mkdtempSync(join(tmpdir(), 'beerpowers install '));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
@@ -57,7 +75,6 @@ test('local marketplace package from a temporary versioned cache (Desktop instal
     GIT_CONFIG_KEY_1: 'core.hooksPath', GIT_CONFIG_VALUE_1: join(temp, 'unused-hooks'),
     GIT_AUTHOR_NAME: 'Catalog fixture', GIT_COMMITTER_NAME: 'Catalog fixture',
     GIT_AUTHOR_EMAIL: 'catalog@example.invalid', GIT_COMMITTER_EMAIL: 'catalog@example.invalid',
-    BEERPOWERS_TASK_JSON: '{}',
   };
   const run = (cwd, command, args, extra = {}) => execFileSync(command, args, {
     cwd, env: { ...env, ...extra }, encoding: 'utf8', windowsHide: true,
@@ -203,8 +220,8 @@ test('local marketplace package from a temporary versioned cache (Desktop instal
       assert.deepEqual(update(root, 'plan').changes, []);
       const afterUpgrade = git(root, 'status', '--porcelain');
       const resumed = run(root, perl, [handler, 'task-start', task]);
-      assert.match(resumed, /Resume existing lean task \(read only\)\./);
-      assert.ok(resumed.includes('Evidence: ' + taskDir + '/review-report.md'));
+      assert.equal(JSON.parse(resumed).tasks[0].existing, true);
+      assert.ok(JSON.parse(resumed).tasks[0].materials.includes('review-report.md'));
       assert.equal(git(product, 'branch', '--show-current'), task);
       assert.equal(git(product, 'rev-parse', 'HEAD'), sourceHead);
       assert.equal(git(root, 'rev-parse', 'HEAD'), outerHead);

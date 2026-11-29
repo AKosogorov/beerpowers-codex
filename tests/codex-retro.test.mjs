@@ -48,7 +48,7 @@ function fixture(t) {
   git(product, 'switch', '-q', 'main');
   git(root, 'init', '-qb', 'outer');
   write('.gitignore', '/projects/\n/worktrees/\n');
-  write('memory/tasks/fix/done/preflight.md', 'Класс: feature. fixture\n');
+  write('memory/tasks/fix/done/preflight.md', '## Класс\n\n**Фича** (2026-11-18).\n\n```text\nКласс: trivial.\n```\n');
   write('memory/tasks/fix/done/review-report.md', 'APPROVED abc123\n');
   write('memory/tasks/fix/done/test-cases.md', 'Full run: abc123 exit=0\n');
   write('memory/tasks/fix/done/feature-state.json', '{"next":"done","history":[{"next":"fix"},{"next":"final-review"}]}');

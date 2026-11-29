@@ -112,24 +112,28 @@ my $base = run_ok('git', '-C', $product, 'rev-parse', 'HEAD');
 chomp $base;
 my $setup_commit = run_ok('git', 'rev-parse', 'HEAD');
 my $statement = 'Исправь заголовок каталога только в русской локали.';
-my $brief = {
-    statement => $statement, class => 'lean', reason => 'One locale, existing keys',
-    scope => 'app/locales/ru.json', acceptance => 'Only the Russian title changes',
-    forks => 'None', stops => 'A shared key or another locale must change', clarifications => [],
-};
-local $ENV{BEERPOWERS_TASK_JSON} = encode_json($brief);
-like(run_ok($^X, $handler, 'task-start', $task, '--preview'), qr/^Preview only\.$/m, 'preview classifies task');
+my $preview = run_ok($^X, $handler, 'task-start', $task, '--preview', $statement);
+like($preview, qr/"--preview"/, 'preview returns the request for classification');
 is(run_ok('git', 'rev-parse', 'HEAD'), $setup_commit, 'preview creates no outer commit');
 is(run_ok('git', '-C', $product, 'branch', '--show-current'), "main\n", 'preview preserves checkout');
 ok(!-e $preflight, 'preview writes no task file');
-like(run_ok($^X, $handler, 'task-plan', $task, '--repo', 'frontend'), qr/\Q$base\E/,
-    'start plan resolves local origin HEAD');
-run_ok($^X, $handler, 'task-start', $task, '--repo', 'frontend');
+my $prepare = "$Bin/../plugins/beerpowers/bin/task-integrations.mjs";
+my $node = $ENV{BEERPOWERS_NODE} // 'node';
+if ($^O eq 'cygwin') {
+    $prepare = Cygwin::posix_to_win_path($prepare);
+    $node = Cygwin::win_to_posix_path($node) if $node =~ /^[A-Za-z]:/;
+}
+open my $input, '|-', $node, $prepare, 'prepare', $task, 'lean', '--repo', 'frontend' or die $!;
+binmode $input;
+print {$input} encode_utf8("# $task\n\n> $statement\n\nКласс: lean. Одна локаль.\n");
+close $input or die "prepare: $?";
+is(run_ok('git', 'rev-parse', 'HEAD'), $setup_commit, 'lead chooses the artifact commit on the project branch');
+run_ok('git','add','--',$preflight);
+run_ok('git','commit','--only','-qm','docs: подготовить правку заголовка','--',$preflight);
 is(run_ok('git', '-C', $product, 'branch', '--show-current'), "$task\n", 'task branch is open');
 is(run_ok('git', '-C', $product, 'rev-parse', 'HEAD'), "$base\n", 'task branch starts at the verified revision');
 like(run_ok('git', 'show', "HEAD:$preflight"), qr/^> \Q@{[encode_utf8($statement)]}\E$/m, 'committed preflight quotes the original request');
 my $task_commit = run_ok('git', 'rev-parse', 'HEAD');
-delete $ENV{BEERPOWERS_TASK_JSON};
-like(run_ok($^X, $handler, 'task-start', $task), qr/Resume existing lean task/, 'task can be resumed from its artifacts');
+like(run_ok($^X, $handler, 'task-start', $task), qr/"existing": true/, 'task can be resumed from its artifacts');
 is(run_ok('git', 'rev-parse', 'HEAD'), $task_commit, 're-entry adds no commit');
 done_testing;

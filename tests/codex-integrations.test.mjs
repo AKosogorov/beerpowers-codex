@@ -12,7 +12,6 @@ const exec = promisify(execFile);
 const bin = fileURLToPath(new URL('../plugins/beerpowers/bin/', import.meta.url));
 const key = 'PROJECT-42';
 const tests = Object.fromEntries(['api', 'web'].map(name => [name, { command: 'git diff --check', source: 'README.md' }]));
-const brief = { class: 'lean', reason: 'Existing form', scope: 'One field', acceptance: 'Order date is visible', forks: 'None', stops: 'Migration' };
 
 function perl() {
   if (process.platform !== 'win32') return 'perl';
@@ -35,8 +34,7 @@ function workspace(t) {
   const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(temp, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'example@example.invalid',
     GIT_COMMITTER_EMAIL: 'example@example.invalid', GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0',
-    BEERPOWERS_NODE: process.execPath, BEERPOWERS_TESTS_JSON: JSON.stringify(tests),
-    BEERPOWERS_TASK_JSON: JSON.stringify(brief), BEERPOWERS_GIT_TASKS: JSON.stringify({ [key]: { repos: ['api','web'] } }) };
+    BEERPOWERS_NODE: process.execPath, BEERPOWERS_TESTS_JSON: JSON.stringify(tests) };
   const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env, stdio: ['ignore','pipe','pipe'] }).trim();
   const put = (rel, value) => {
     const file = path.join(root, rel);
@@ -66,7 +64,13 @@ function workspace(t) {
     git(repo, 'remote', 'set-head', 'origin', base);
     heads[name] = git(repo, 'rev-parse', 'HEAD');
   }
-  return { temp, root, git, put, read, route, node, env, heads };
+  const prepare = (ref, kind, markdown, ...args) => {
+    const run = exec(process.execPath, [path.join(bin,'task-integrations.mjs'), 'prepare', ref, kind, ...args],
+      {cwd:root, env, encoding:'utf8', timeout:90000});
+    run.child.stdin.end(markdown);
+    return run;
+  };
+  return { temp, root, git, put, read, route, node, env, heads, prepare };
 }
 
 async function server(t, handler) {
@@ -79,36 +83,54 @@ async function server(t, handler) {
   return 'http://127.0.0.1:' + srv.address().port;
 }
 
-test('task-start selects a project tracker, caches its snapshot and accepts without a second fetch', async t => {
-  const {root,git,put,route,env} = workspace(t);
-  await route('apply');
+test('new preview reads a project adapter without an on-disk snapshot', async t => {
+  const {root, put, route, env} = workspace(t);
   const source = `
-    import fs from 'node:fs';
-    const [action,key,,,file, ,directory] = process.argv.slice(2);
-    if (action !== 'read' || !file || !directory) throw Error('Bad read arguments');
-    fs.writeFileSync(file,'# ' + key + ' · проектный трекер\\n');
-    fs.mkdirSync(directory);
-    console.log(JSON.stringify({key}));
+    const [action,key,comments] = process.argv.slice(2);
+    if (action !== 'read' || comments !== '--comments') throw Error('Bad read arguments');
+    console.log(JSON.stringify({key, statement:'Project tracker', comments:[]}));
   `;
   put('.codex/bin/acme-tracker.mjs',source);
   put('.codex/bin/second-tracker.mjs',source);
-  git(root,'add','.');
-  git(root,'commit','-qm','configured adapters');
   await assert.rejects(route('task-start',key,'--preview'),/acme.*second/);
   env.BEERPOWERS_TRACKER_ADAPTER = 'acme';
-  await route('task-start',key,'--preview');
-  assert.match(fs.readFileSync(path.join(root,'.codex/.cache/task-start',key,'task.md'),'utf8'),/проектный трекер/);
-  const {digest} = JSON.parse(fs.readFileSync(path.join(root,'.codex/.cache/task-start',key,'plan.json'),'utf8'));
-  env.BEERPOWERS_TRACKER_DIGESTS = JSON.stringify({[key]:digest});
-  delete env.BEERPOWERS_TRACKER_ADAPTER;
-  await route('task-start',key);
-  assert.match(fs.readFileSync(path.join(root,'memory/tasks',key,'tracker/task.md'),'utf8'),/проектный трекер/);
+  const result = JSON.parse((await route('task-start',key,'--preview')).stdout);
+  assert.equal(result.tasks[0].tracker.statement,'Project tracker');
+  assert(!fs.existsSync(path.join(root,'.codex/.cache/task-start')));
+});
+
+test('trivial tracker task reads comments and creates only the exceptional base table', async t => {
+  const {root,git,put,read,route,prepare} = workspace(t);
+  const api = path.join(root,'projects/api'), web = path.join(root,'projects/web');
+  put('.codex/bin/project-tracker.mjs', `
+    const [action,key,...args] = process.argv.slice(2);
+    if (action !== 'read' || args.join(' ') !== '--comments') throw Error('Unexpected attachment save');
+    console.log(JSON.stringify({key,statement:'Fix a typo',comments:[]}));
+  `);
+  await route('apply');
+  git(root,'add','.'); git(root,'commit','-qm','configure');
+  const before = git(root,'rev-parse','HEAD');
+  const source = JSON.parse((await route('task-start',key)).stdout);
+  assert.equal(source.tasks[0].tracker.statement,'Fix a typo');
+  await prepare(key,'trivial','','--repo','web');
+  assert(!fs.existsSync(path.join(root,'memory/tasks',key)));
+  assert.equal(git(root,'rev-parse','HEAD'),before);
+  git(web,'switch','main');
+  git(api,'branch','release/autumn');
+  git(api,'push','origin','release/autumn');
+  const other = 'PROJECT-43';
+  await prepare(other + '@release/autumn','trivial','','--repo','api','--repo','web');
+  assert.deepEqual(fs.readdirSync(path.join(root,'memory/tasks',other)),['git-flow.md']);
+  assert.match(read('memory/tasks/' + other + '/git-flow.md'),/release\/autumn/);
+  assert.equal(git(api,'branch','--show-current'),other);
+  assert.equal(git(web,'branch','--show-current'),other);
 });
 
 test('workspace.pl configures two repositories, previews and resumes the tracker task through the public route', async t => {
-  const { root, git, put, read, route, node, env, heads } = workspace(t);
+  const { root, git, put, read, route, node, env, heads, prepare } = workspace(t);
   const issue = { key, summary: 'Изменить карточку', description: 'Показать дату заказа.', status: { display: 'Открыта' } };
   let denied = false;
+  let attachment = 'sample fixture';
   const requests = [];
   env.YANDEX_TRACKER_API_HOST = await server(t, (req, res) => {
     requests.push(req.method + ' ' + req.url);
@@ -117,7 +139,7 @@ test('workspace.pl configures two repositories, previews and resumes the tracker
     if (denied) { res.writeHead(403); res.end('{}'); return; }
     assert.equal(req.method, 'GET');
     assert.equal(req.headers.authorization, 'OAuth fixture');
-    if (route === '/download/sample.txt') { res.end('sample fixture'); return; }
+    if (route === '/download/sample.txt') { res.end(attachment); return; }
     const payload = route === prefix ? issue : route === prefix + '/comments' ? [{ id: 1, text: 'Сохранить порядок строк.', createdBy: { display: 'Оператор' } }] :
       route === prefix + '/attachments' ? [{ id: '10', name: 'sample.txt', content: '/download/sample.txt' }] : null;
     res.writeHead(payload ? 200 : 404, { 'Content-Type': 'application/json' });
@@ -140,14 +162,20 @@ test('workspace.pl configures two repositories, previews and resumes the tracker
   await assert.rejects(route('task-start', key, '--preview'), /403|unavailable/i);
   assert(!fs.existsSync(path.join(root, folder)));
   denied = false;
-  await route('task-start', key, '--preview');
+  const initial = await route('task-start', key, '--preview');
   assert(!fs.existsSync(path.join(root, folder)));
-  assert.match(read('.codex/.cache/task-start/' + key + '/task.md'), /Сохранить порядок строк/);
+  assert.match(initial.stdout, /Сохранить порядок строк/);
+  assert(!fs.existsSync(path.join(root,'.codex/.cache/task-start',key)));
+  assert(!requests.some(request => request.includes('/attachments')));
   assert.equal(git(root, 'rev-parse', 'HEAD'), before);
   assert.equal(git(api, 'branch', '--show-current'), 'dev');
   assert.equal(git(web, 'branch', '--show-current'), 'main');
 
-  await route('task-start', key);
+  const preflight = '# ' + key + '\n\nКласс: lean. Existing form.\n\nПостановка: tracker/task.md\n';
+  const prepared = JSON.parse((await prepare(key, 'lean', preflight, '--repo', 'api', '--repo', 'web')).stdout);
+  assert.equal(git(root,'rev-parse','HEAD'), before);
+  git(root,'add','--',...prepared.artifacts);
+  git(root,'commit','--only','-m','docs: подготовить изменение карточки','--',...prepared.artifacts);
   assert.equal(read('projects/api/local.txt'), 'existing checkout state\n');
   assert.equal(git(api, 'branch', '--show-current'), 'dev');
   assert.equal(git(web, 'branch', '--show-current'), key);
@@ -156,7 +184,7 @@ test('workspace.pl configures two repositories, previews and resumes the tracker
   assert(!fs.existsSync(path.join(root,folder,'checkouts.json')));
   for (const [name, base, checkout] of [['api','dev','worktrees/' + key + '/api'], ['web','main','projects/web']]) {
     const row = JSON.parse((await node('git-workspace','resolve',key,name)).stdout);
-    assert(read(folder + '/preflight.md').includes('Base-SHA ' + name + ': ' + heads[name]));
+    assert.equal(read(folder + '/preflight.md'), preflight);
     assert.equal(row.base, base);
     assert.equal(row.baseSha, heads[name]);
     assert.equal(row.checkout, checkout);
@@ -176,12 +204,24 @@ test('workspace.pl configures two repositories, previews and resumes the tracker
   assert.equal(git(root, 'rev-parse', 'HEAD'), start);
   assert.equal(read(folder + '/tracker/task.md'), original);
 
+  attachment = 'new contents';
+  await assert.rejects(route('task-start',key,'MISSING-43'), error => {
+    assert.match(error.stderr,/MISSING-43.*404/);
+    const [completed] = JSON.parse(error.stdout).tasks;
+    assert.equal(completed.code,key);
+    assert.ok(completed.tracker.changes.some(c => c.kind === 'attachment' && c.name === 'sample.txt'));
+    return true;
+  });
+  assert.equal(read(folder + '/tracker/task-attachment/sample.txt'), attachment);
   issue.description += ' Добавить дату возврата.';
   const preview = await route('task-start', key, '--preview');
   assert.match(preview.stdout, /Добавить дату возврата|Описание/);
   assert.equal(read(folder + '/tracker/task.md'), original);
   assert.equal(git(root, 'rev-parse', 'HEAD'), start);
   await route('task-start', key);
+  assert.equal(git(root,'rev-parse','HEAD'),start);
+  git(root,'add','--',folder + '/tracker/task.md');
+  git(root,'commit','--only','-m','docs: сохранить требование о дате возврата','--',folder + '/tracker/task.md');
   const changed = git(root, 'rev-parse', 'HEAD');
   assert.notEqual(changed, start);
   assert.match(git(root, 'show', 'HEAD:' + folder + '/tracker/task.md'), /Добавить дату возврата/);

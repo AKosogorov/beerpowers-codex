@@ -127,9 +127,10 @@ sub feature_state {
     validate_task_name($code);
     my $task = task_path("memory/tasks/$code");
     my ($dir, $record) = product_evidence($task, $product);
-    my $brief = feature_report($task, 'preflight.md');
-    die "Expected a prepared feature\n" unless is_feature_brief($brief)
-        && length git_output('ls-tree', 'HEAD', '--', "$task/preflight.md");
+    my $brief = handover_bytes("$task/preflight.md") // '';
+    die "Missing task directory: $task\n" unless -d $task;
+    my $class = task_class($brief);
+    die "Expected a prepared feature\n" if defined($class) && $class ne 'feature' && !-f task_path("$dir/feature-state.json");
     die "Wrong product checkout\n" unless git_output('-C', $product, 'symbolic-ref', '--quiet', '--short', 'HEAD') eq "$code\n";
     my $lock;
     if (defined $event) {
@@ -140,8 +141,7 @@ sub feature_state {
     }
     my $head = git_output('-C', $product, 'rev-parse', 'HEAD');
     chomp $head;
-    my $base = feature_base($brief);
-    die "Feature base differs from selected product record\n" if $record && $base ne $record->{baseSha};
+    my $base = $record->{baseSha} // die "Cannot resolve feature base for $product; check git-flow.md and the product profile\n";
     my $path = task_path("$dir/feature-state.json");
     die "Expected regular file: $path\n" if -e $path && !-f $path;
     my $bytes = -f $path ? read_file($path) : undef;
@@ -150,11 +150,12 @@ sub feature_state {
     my $brief_hash = feature_brief_hash($brief);
     if (!defined $event) {
         print "Evidence directory: $dir\nBase: $base\nSource: $head\nState digest: $digest\n";
-        print "Intake: ", task_intake($brief), "\n";
+        print "Intake: ", task_intake(), "\n";
         if ($state) {
             print "Mode: $state->{mode}\nRecorded source: $state->{head}\n";
             print "Preflight changed; reconcile before replan\n" if $brief_hash ne $state->{brief};
             print "Head changed; reconcile before advancing\n" if $head ne $state->{head};
+            print "Base changed; reconcile before replan\n" if $base ne $state->{base};
         }
         print "Next: ", ($state ? $state->{next} : 'init'), "\n";
         return;
@@ -177,9 +178,10 @@ sub feature_state {
         feature_options($state, $data);
     } else {
         die "Initialize feature state first\n" unless $state;
-        die "Saved base differs from preflight; reconcile manually\n" unless $state->{base} eq $base;
+        die "Review base changed; reconcile and replan\n" unless $state->{base} eq $base || $event eq 'replan';
         if ($event eq 'replan') {
             feature_options($state, $data);
+            $state->{base} = $base;
             $state->{brief} = $brief_hash;
             $state->{next} = 'design';
             $state->{reports} = {};
@@ -281,7 +283,7 @@ sub feature_state {
     $state->{head} = $head;
     push @{$state->{history}}, {event => $event, head => $head, next => $state->{next}, mode => $state->{mode},
         defined $review_by ? (review_by => $review_by) : ()};
-    die "Preflight changed while recording gate\n" if feature_report($task, 'preflight.md') ne $brief;
+    die "Preflight changed while recording gate\n" if (handover_bytes("$task/preflight.md") // '') ne $brief;
     die "Feature state changed while recording gate\n" unless
         defined($bytes) ? -f $path && read_file($path) eq $bytes : !-e $path;
     make_path(task_path($dir)) unless -d $dir;

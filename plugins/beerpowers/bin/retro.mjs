@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, lstatSync, openSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { branchName, discover, git, localSha, mergeEvidence, remoteState, root, safe, taskData } from './lib/git-repositories.mjs';
+import { branchName, discover, git, localSha, mergeEvidence, remoteState, root, safe, taskData, taskProducts } from './lib/git-repositories.mjs';
+import { preflightClass } from './lib/task-brief.mjs';
 
 const productReports = new Set(['handover.md', 'review-report.md', 'early-review.md', 'test-cases.md',
   'bug-log.md', 'design-brief.md', 'plan-delta.md', 'opponent-report.md', 'feature-state.json']);
@@ -133,10 +134,10 @@ function status(codes, options, repos) {
   };
 }
 
-function facts(code, dir, saved) {
+function facts(code, dir, scope) {
   const sources = {}, manual = [];
   const content = {};
-  const products = new Set(saved.repos?.map(repo => repo.name));
+  const products = new Set(scope.map(repo => repo.name));
   const entries = path => readdirSync(safe(path), {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries(dir)) {
     if (entry.name === 'repos' && entry.isDirectory() && products.size > 0) {
@@ -168,7 +169,7 @@ function facts(code, dir, saved) {
   const feature = content['feature-state.json'] ? JSON.parse(content['feature-state.json']) : null;
   const history = feature?.history;
   const preflight = content['preflight.md'] ?? '';
-  const taskClass = [...preflight.matchAll(/^Класс:\s*(lean|feature|trivial|фича|тривиальная)(?=[\s.,;]|$)/gmu)].at(-1)?.[1] ?? null;
+  const taskClass = preflightClass(preflight);
   const checks = [...(content['test-cases.md'] ?? '').matchAll(/^Full run: (\S+) exit=(\d+)\r?$/gm)];
   const verdicts = [...(content['review-report.md'] ?? '').matchAll(/^(?:\*\*)?(NOT APPROVED|APPROVED)\b[^\r\n]*/gm)];
   const id = hash(JSON.stringify([code, sources]));
@@ -182,11 +183,13 @@ function facts(code, dir, saved) {
 }
 
 function currentFacts(code, products) {
-  const {dir, saved, rows} = taskData(code);
+  const data = taskData(code);
+  const {dir, saved, rows} = data;
   if (!existsSync(safe(dir))) return {code, present: false};
-  const evidence = facts(code, dir, saved);
+  const scope = products.length === 1 && !saved.repos && !rows.size ? products : taskProducts(products, code, data);
+  const evidence = facts(code, dir, scope);
   const targets = {};
-  for (const repo of products.filter(repo => !saved.repos || saved.repos.some(row => row.name === repo.name))) {
+  for (const repo of scope) {
     let branch = rows.get(repo.name)?.base ?? saved.repos?.find(row => row.name === repo.name)?.base ?? null;
     let sha = null;
     try {

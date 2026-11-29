@@ -7,7 +7,8 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { authorModel, draftStyle, modelSignature } from './lib/model-signature.mjs';
-import { taskData } from './lib/git-repositories.mjs';
+import { discover, taskProducts } from './lib/git-repositories.mjs';
+import { preflightClass } from './lib/task-brief.mjs';
 
 import { showHelp } from './lib/cli-help.mjs';
 
@@ -57,7 +58,10 @@ function git(cwd, args) {
 export function checkout(task, repo) {
   const resolver = fileURLToPath(new URL('git-workspace.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [resolver, 'resolve', task, repo], { encoding: 'utf8', timeout: 60000, windowsHide: true });
-  check(result.status === 0, 'Cannot resolve task checkout and target; run git-workspace resolve');
+  if (result.status !== 0) {
+    const missing = /^Local base unavailable: [\w./-]+$/m.exec(result.stderr ?? '');
+    throw Error(missing?.[0] ?? 'Cannot resolve task checkout and target; run git-workspace resolve');
+  }
   const plan = json(result.stdout);
   check(plan.name === repo && typeof plan.checkout === 'string' && oid.test(plan.baseSha), 'Invalid Git resolution');
   return plan;
@@ -78,11 +82,11 @@ export function reportLines(file) {
 
 export function reviewed(task, repo, head, targetSha, cwd) {
   const taskFolder = `memory/tasks/${task}/`;
-  const brief = read(taskFolder + 'preflight.md');
-  const selected = taskData(task).saved.repos;
-  if (selected) check(Array.isArray(selected) && selected.filter(r => r.name === repo).length === 1, 'Product missing from task checkouts');
-  const multi = selected?.length > 1;
-  const feature = /^Класс: feature\./m.test(brief.toString());
+  const brief = fs.existsSync(localPath(taskFolder + 'preflight.md')) ? read(taskFolder + 'preflight.md') : Buffer.alloc(0);
+  const selected = taskProducts(discover(), task);
+  check(selected.some(r => r.name === repo), 'Product missing from task checkouts');
+  const multi = selected.length > 1;
+  const feature = preflightClass(brief.toString()) === 'feature';
   const productFolder = taskFolder + 'repos/' + repo + '/';
   const hasScopedReports = ['test-cases.md','review-report.md','feature-state.json'].some(name =>
     fs.existsSync(localPath(productFolder + name)));

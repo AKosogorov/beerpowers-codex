@@ -65,6 +65,22 @@ test('tester delivers the same offline checklist after resume only at the final 
   assert.equal(fs.readFileSync(file,'utf8'),page);
 });
 
+test('архивная задача без preflight получает чеклист после подтверждения обоих гейтов', t => {
+  const f = fixture(t);
+  const dir = path.join(f.root,'memory/tasks',task);
+  for (const name of ['preflight.md','test-cases.md','review-report.md']) fs.unlinkSync(path.join(dir,name));
+  f.put('git-flow.md', '| Репозиторий | База | Выпуск |\n|---|---|---|\n| product | main | плановый |\n');
+  assert.equal(JSON.parse(qa(f).stdout).status,'skipped');
+  f.put('review-report.md','APPROVED ' + f.head);
+  assert.notEqual(qa(f).status,0);
+  assert.equal(fs.existsSync(path.join(dir,task + '-qa.html')),false);
+  f.put('test-cases.md',`Full run: ${f.head} exit=0\n`);
+  const result = qa(f);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(JSON.parse(result.stdout).status,'ready');
+  assert.equal(fs.existsSync(path.join(dir,'preflight.md')),false);
+});
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beerpowers-publication-'));
   t.after(() => {
@@ -269,7 +285,7 @@ test('stale, failed, ambiguous, dirty and incomplete gates block preparation', t
   fs.writeFileSync(f.code, 'uncommitted');
   blocked(/clean/i);
   f.git(f.product, 'restore', 'code.txt');
-  f.put('preflight.md', brief.replace('bug.', 'feature.'));
+  f.put('preflight.md', '## Класс\n\n**Фича** (2026-11-18), изменения в двух слоях.\n');
   blocked(/feature/i);
   f.put('feature-state.json', JSON.stringify({ format: 'beerpowers-feature-1', next: 'final-review', head: f.head }));
   blocked(/feature/i);
@@ -324,11 +340,8 @@ test('multi-product feature binds the shared brief to the selected product repor
   f.git(otherRepo,'commit','-am','storefront implementation');
   const otherHead = f.git(otherRepo,'rev-parse','HEAD');
   assert.notEqual(f.head,otherHead);
-  const feature = brief.replace('bug.', 'feature.') + `Base-SHA ${repo}: ${f.base}\nBase-SHA ${other}: ${f.base}\n`;
+  const feature = '**Класс:** feature, два продукта.\n';
   f.put('preflight.md',feature);
-  f.put('checkouts.json',JSON.stringify({code:task,repos:[repo,other].map(name => ({
-    name,checkout:'projects/' + name,base:'main',baseSha:f.base,
-  }))}));
   const selectedFolder = 'repos/' + repo + '/';
   for (const [name,head] of [[repo,f.head],[other,otherHead]]) {
     const prefix = 'repos/' + name + '/';
@@ -367,7 +380,7 @@ test('renamed default target blocks a stale local origin/HEAD', t => {
   f.git(f.origin, 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
   const stale = f.run('github');
   assert.notEqual(stale.status, 0);
-  assert.match(stale.stderr, /default target changed/i);
+  assert.match(stale.stderr, /Local base unavailable: trunk/i);
 });
 
 test('reviewers require explicit choice and fixture cannot disguise a remote origin', t => {

@@ -33,7 +33,7 @@ if ([version]$Matches[1] -lt [version]'24.22.3') { Write-Warning 'This Node vers
 | Маршрут или операция | Среда обработчика пакета |
 | --- | --- |
 | Базовые `setup` и `doctor` для одного проекта с профилем `main-default` | [workspace.pl](../bin/workspace.pl) и Git. Команда тестов при настройке записывается. Базовая диагностика проверяет файлы совместно с Node, который структурно разбирает YAML. |
-| Текстовый `task-start` одного проекта на обычной базе, включая `--preview` и lean, `team-lazy`, `team-up`, `team-down`, реализация feature | В основной ветке `workspace.pl` запускает `task-start`, `review-diff`, `handover` и `feature-state` средствами Perl и Git. Пакет роли и аргументы запуска собирает Node через `role-launch.mjs`. Зависимости реальной команды тестов и выбранных дополнительных проверок определяются отдельно. |
+| Текстовый `task-start` одного проекта на обычной базе, включая `--preview` и lean, `team-lazy`, `team-up`, `team-down`, реализация feature | `workspace.pl task-start` передаёт вход Node-адаптеру. Для `review-diff`, `handover` и `feature-state` используются Perl, Git и выбор checkout через Node. Пакет роли и аргументы запуска собирает Node через `role-launch.mjs`. Зависимости реальной команды тестов и выбранных дополнительных проверок определяются отдельно. |
 | Хуки пакета | [Реестр хуков](../hooks/hooks.json) вызывает Perl. Для срабатывания необходимо доверие хоста. |
 | `onboard`, `product-onboard` | Node проверяет ссылки тем памяти и источники фактов. [Проверка памяти](onboard-memory.md "beerpowers:reference/onboard-memory.md") |
 | `feature` как продуктовая команда, fast и full PM | Node читает статус документов и следующий checkpoint. [PM-маршрут](../commands/feature.md) |
@@ -43,4 +43,4 @@ if ([version]$Matches[1] -lt [version]'24.22.3') { Write-Warning 'This Node vers
 
 Для [расширенного отчёта doctor](../bin/doctor.mjs), [ретроспективы](../commands/retro.md), [parallel-tests](parallel-tests.md "beerpowers:reference/parallel-tests.md") и [mutants](mutants.md "beerpowers:reference/mutants.md") используй проверенный Node. Retro вызывает token-audit и Git-адаптер через тот же интерпретатор. QA запускает проектный раннер и сохраняет результаты в workspace. Базовый вывод Perl doctor подтверждает выполненные им проверки.
 
-Для Perl-обработчика расширенного `task-start` в той же оболочке установи `$env:BEERPOWERS_NODE = $node`. [Выбор ветки](../bin/task-integrations.pl) учитывает ключ трекера, несколько проектов или профилей, явные Git-опции, существующие документы интеграции и восстановление незавершённой операции. В этих случаях Perl вызывает Node-адаптер. Обычный текстовый single-product lean на `main-default` с пустым `BEERPOWERS_GIT_TASKS` и без состояния интеграции идёт по Perl-ветке.
+Для `workspace.pl task-start` в той же оболочке установи `$env:BEERPOWERS_NODE = $node`. [Обработчик](../bin/task-integrations.pl) передаёт чтение постановки одному Node-адаптеру для любого числа продуктов.
