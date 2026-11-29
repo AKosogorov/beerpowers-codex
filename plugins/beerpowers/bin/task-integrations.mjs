@@ -1,4 +1,4 @@
-// Читает источники постановки и готовит выбранные тимлидом продукты из внешнего workspace.
+// Читает источники постановки и готовит выбранные тимлидом проекты из внешнего workspace.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -107,7 +107,7 @@ function createFile(file, content) {
   fs.writeFileSync(safe(file), content, {flag:'wx'});
 }
 
-// Решения о классе, продуктах и объёме принимает тимлид по постановке.
+// Решения о классе, проектах и объёме принимает тимлид по постановке.
 // На возврате он сопоставляет свежую выгрузку с работой и сам формулирует коммит.
 function prepare([ref, kind, ...options]) {
   const {code} = taskRef(ref ?? '');

@@ -226,7 +226,7 @@ export function localSha(repo, ref) {
 }
 export function taskProducts(repos, code, data = taskData(code)) {
   const named = new Set([...(data.saved.repos ?? []).map(r => r.name), ...data.rows.keys(), ...data.pins.keys()]);
-  return repos.filter(repo => named.has(repo.name) || fs.existsSync(safe(data.dir + '/repos/' + repo.name)) ||
+  return repos.filter(repo => named.has(repo.name) ||
     localSha(repo, 'refs/heads/' + code) || localSha(repo, 'refs/remotes/origin/' + code));
 }
 export function taskCheckout(repo, code, record, pinned) {

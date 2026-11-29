@@ -32,7 +32,8 @@ export function blocks(text, path) {
 export const engineBody = block => block.text.slice(block.text.indexOf('\n') + 1, block.text.lastIndexOf('\n')).replace(/\r$/, '').replaceAll('\r\n', '\n');
 export const digest = body => createHash('sha256').update(body).digest('hex');
 
-// Тела опубликованных блоков. Используются, когда предыдущий пакет уже удалён.
+// Число строк и SHA-256 тела блока в выпущенных версиях. При обновлении без прежнего
+// пакета точное совпадение позволяет заменить штатный текст и восстановить утраченные маркеры.
 const published = {
   'team-charter': {
     'git-roles': [[4, '56ff2abc5a7603b0775613c2b7e986ff1653f57b3524c9ff4c063e652a444d2d'],

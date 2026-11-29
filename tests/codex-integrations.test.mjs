@@ -238,7 +238,6 @@ test('workspace.pl configures two repositories, previews and resumes the tracker
     env.BEERPOWERS_REPO = name;
     const source = git(cwd,'rev-parse','HEAD');
     git(cwd,'diff','--check',heads[name],source);
-    put(folder + '/repos/' + name + '/test-cases.md','Full run: ' + source + ' exit=0\n');
     const result = await route('review-diff',key,heads[name],source);
     assert(result.stdout.includes('Base: ' + heads[name]));
     assert(result.stdout.includes('Source: ' + source));

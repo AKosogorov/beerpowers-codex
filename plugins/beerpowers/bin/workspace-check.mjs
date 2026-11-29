@@ -205,23 +205,15 @@ function inspect(root) {
     const problems = [];
     const allowedFile = (entry, code) => entry.isFile() && (taskFiles.has(entry.name) ||
       entry.name === basename(code) + '-qa.html' || entry.name.endsWith('.jsonl'));
-    function scope(dir, code, shared) {
-      for (const entry of entries(dir)) {
-        const file = dir + '/' + entry.name;
-        if (allowedFile(entry, code) || (entry.isDirectory() && taskFolders.has(entry.name))) continue;
-        if (shared && entry.isDirectory() && entry.name === 'repos') {
-          for (const repo of entries(file)) {
-            if (repo.isDirectory() && SAFE_NAME.test(repo.name)) scope(file + '/' + repo.name, code, false);
-            else problems.push(file + '/' + repo.name + ': ожидается каталог проекта');
-          }
-        } else problems.push(file + ': артефакт вне списка');
-      }
-    }
     function namespace(dir, code) {
       const children = entries(dir);
       if (code && (children.length === 0 || children.some(entry => allowedFile(entry, code) ||
-        (entry.isDirectory() && (taskFolders.has(entry.name) || entry.name === 'repos'))))) {
-        scope(dir, code, true);
+        (entry.isDirectory() && taskFolders.has(entry.name))))) {
+        for (const entry of children) {
+          if (!allowedFile(entry, code) && !(entry.isDirectory() && taskFolders.has(entry.name))) {
+            problems.push(dir + '/' + entry.name + ': артефакт вне списка');
+          }
+        }
         return;
       }
       for (const entry of children) {

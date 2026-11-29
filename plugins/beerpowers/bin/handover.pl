@@ -3,7 +3,6 @@ use strict;
 use warnings;
 use Fcntl qw(:flock);
 use Digest::SHA qw(sha256_hex);
-use File::Path qw(make_path);
 
 sub handover_bytes {
     my ($path) = @_;
@@ -24,8 +23,7 @@ sub task_intake {
 
 sub resume_evidence {
     my ($product, $task) = @_;
-    my ($dir) = product_evidence($task, $product);
-    my $handover = handover_bytes("$dir/handover.md");
+    my $handover = handover_bytes("$task/handover.md");
     print "Resume existing task (read only).\nCheckout: ",
         git_output('-C', $product, 'symbolic-ref', '--short', 'HEAD'),
         "Source: ", git_output('-C', $product, 'rev-parse', 'HEAD'),
@@ -35,15 +33,9 @@ sub resume_evidence {
         my $status = git_output('-C', $repo, 'status', '--porcelain=v1', '--ignore-submodules=none', '--untracked-files=all');
         print "Status ($repo):\n", ($status || "(clean)\n");
     }
-    for my $name (qw(preflight.md tracker/task.md git-flow.md)) {
+    for my $name (qw(preflight.md tracker/task.md git-flow.md handover.md test-cases.md review-report.md feature-state.json design-brief.md early-review.md bug-log.md opponent-report.md plan-delta.md)) {
         my $path = task_path("$task/$name");
         print "Evidence: $path\n" if -f $path;
-    }
-    for my $folder ($task, $dir ne $task ? ($dir) : ()) {
-        for my $name (qw(handover.md test-cases.md review-report.md feature-state.json design-brief.md early-review.md bug-log.md opponent-report.md plan-delta.md)) {
-            my $path = task_path("$folder/$name");
-            print "Evidence: $path\n" if -f $path;
-        }
     }
 }
 
@@ -87,7 +79,7 @@ sub check_local_review {
 }
 
 sub check_completion {
-    my ($product, $dir, $head, $data, $brief) = @_;
+    my ($product, $dir, $head, $data, $brief, $record, $code, $report_project) = @_;
     my $base = task_text($data, 'base');
     die "Missing passing full run or final approval at HEAD\n"
         unless task_text($data, 'tested') eq $head && task_text($data, 'reviewed') eq $head
@@ -95,8 +87,14 @@ sub check_completion {
     die "Invalid review range\n" unless $base =~ /\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/
         && system('git', '-C', $product, 'merge-base', '--is-ancestor', $base, $head) == 0
         && length git_output('-C', $product, 'diff', '--name-only', $base, $head, '--');
+    if ($record->{multi}) {
+        # Общая пауза завершает всю задачу. Тот же проход, что у QA, сверяет каждый checkout.
+        my $qa = parse_json(task_node_output('qa-checklist.mjs', '--status', $code));
+        die "Missing verified task revisions\n" unless ($qa->{revisions}{$record->{name}} // '') eq $head;
+        return;
+    }
     for my $report (qw(test-cases.md review-report.md)) {
-        my $bytes = read_file(task_path("$dir/$report"));
+        my $bytes = defined $report_project ? feature_report($dir, $report, $report_project) : read_file(task_path("$dir/$report"));
         die "Missing source SHA in $report\n" unless $bytes =~ /(?<![a-f0-9])\Q$head\E(?![a-f0-9])/;
         if ($report eq 'test-cases.md') {
             my @runs = $bytes =~ /^Full run: ([^\r\n]+)[\r]?$/mg;
@@ -117,7 +115,8 @@ sub check_completion {
 }
 
 sub update_handover {
-    my ($product, $code, $action) = @_;
+    my ($record, $code, $action) = @_;
+    my $product = $record->{checkout};
     die "Expected handover <task> status|pause|check|clear\n" unless @_ == 3 && $action =~ /\A(?:status|pause|check|clear)\z/;
     validate_task_name($code);
     my $task = task_path("memory/tasks/$code");
@@ -127,7 +126,6 @@ sub update_handover {
     check_checkout($product);
     open my $lock, '<', '.git/config' or die ".git/config: $!\n";
     flock($lock, LOCK_EX | LOCK_NB) or die "Another task update is active\n";
-    my ($dir, $record) = product_evidence($task, $product);
     my $brief = handover_bytes("$task/preflight.md") // '';
     my $data = parse_json($ENV{BEERPOWERS_HANDOVER_JSON} // '{}');
     die "Expected handover object\n" unless ref($data) eq 'HASH';
@@ -137,15 +135,16 @@ sub update_handover {
         && git_output('-C', $product, 'rev-parse', 'HEAD') eq "$head\n";
     if ($action ne 'pause') {
         die "Product changed; reconcile before clearing pause\n" if length working_status($product);
-        die "Wrong product base in completion\n" if $record && task_text($data, 'base') ne $record->{baseSha};
-        if ((task_class($brief) // '') eq 'feature' || -e task_path("$dir/feature-state.json")) {
+        die "Wrong project base in completion\n" if defined $record->{baseSha} && task_text($data, 'base') ne $record->{baseSha};
+        my $report_project;
+        if (!$record->{multi} && ((task_class($brief) // '') eq 'feature' || -e task_path("$task/feature-state.json"))) {
             my $module = File::Basename::dirname(__FILE__) . '/feature-state.pl';
             require $module;
-            feature_check_completed($dir, $head, $data, $brief);
+            $report_project = feature_check_completed($task, $head, $data, $brief, $record);
         }
-        check_completion($product, $dir, $head, $data, $brief);
+        check_completion($product, $task, $head, $data, $brief, $record, $code, $report_project);
     }
-    my $path = "$dir/handover.md";
+    my $path = "$task/handover.md";
     my $before = handover_bytes($path);
     my $digest = defined $before ? sha256_hex($before) : 'missing';
     die "Handover changed; reread $path\n" unless task_text($data, 'digest') eq $digest;
@@ -162,7 +161,8 @@ sub update_handover {
         die "Expected ISO date and known phase\n" unless $date =~ /\A\d{4}-\d{2}-\d{2}\z/
             && $phase =~ /\A(?:design|impl|test|review)\z/;
         die "Expected single-line pause fields\n" if grep { /[\r\n]/ } ($done, $owner, $flight, $blockers, $next);
-        $section = "## Пауза\n\nОбновлено: $date · Фаза: $phase\nВетка: $code · HEAD: $head\n\n"
+        my $project = $record->{multi} ? "Проект: $record->{name}\n" : '';
+        $section = "## Пауза\n\nОбновлено: $date · Фаза: $phase\n" . $project . "Ветка: $code · HEAD: $head\n\n"
             . "### Сделано\n\n- $done\n\n### В полёте\n\nВладелец: $owner · $flight\n\n"
             . "### Открытые вопросы / блокеры\n\n- $blockers\n\n### Следующий шаг при продолжении\n\n- $next\n";
         $section .= "\n" if defined $start && $end < length $body;
@@ -177,7 +177,6 @@ sub update_handover {
         $body .= $section;
     }
     if ($body eq ($before // '')) { print "No changes.\n"; return }
-    make_path(task_path($dir)) unless -d $dir;
     publish_task_file($path, $body);
     print "Updated: $path\n";
 }

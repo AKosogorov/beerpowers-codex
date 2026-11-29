@@ -1122,43 +1122,39 @@ if ($packet) {
     die "Choose BEERPOWERS_REPO for role-packet: @repos\n" if @repos > 1 && !length($ENV{BEERPOWERS_REPO} // '');
     role_command(dirname($Bin), 'packet', $repo, $test_inputs{$repo}{guide}, @ARGV); exit 0;
 }
-my $task_checkout;
-sub product_evidence {
-    my ($task, $product) = @_;
-    return ($task, undef) unless $task_checkout;
-    my $dir = $task_checkout->{multi} ? task_path("$task/repos/$task_checkout->{name}") : $task;
-    return ($dir, defined $task_checkout->{baseSha} ? $task_checkout : undef);
-}
-if ($review || $handover || $feature) {
-    my $code = $ARGV[0] // '';
+sub task_node_output {
+    my ($script, @args) = @_;
     my $node = $ENV{BEERPOWERS_NODE} || 'node';
-    my $script = "$Bin/git-workspace.mjs";
+    $script = "$Bin/$script";
     if ($^O eq 'cygwin') {
         $node = Cygwin::win_to_posix_path($node) if $node =~ /^[A-Za-z]:/;
         $script = Cygwin::posix_to_win_path($script);
     }
-    my @selected = length($ENV{BEERPOWERS_REPO} // '') ? ($repo) : ();
-    open my $result, '-|', $node, $script, 'task-checkout', $code, @selected or die "$script: $!\n";
+    open my $result, '-|', $node, $script, @args or die "$script: $!\n";
+    binmode $result;
     my $output = do { local $/; <$result> };
-    close $result or die "Could not select task checkout\n";
-    $task_checkout = parse_json($output);
+    close $result or die "$script @args failed\n";
+    return $output // '';
+}
+if ($review || $handover || $feature) {
+    my $code = $ARGV[0] // '';
+    my @selected = length($ENV{BEERPOWERS_REPO} // '') ? ($repo) : ();
+    my $task_checkout = parse_json(task_node_output('git-workspace.mjs', 'task-checkout', $code, @selected));
     $ENV{BEERPOWERS_REPO} = $repo = $task_checkout->{name};
     $product = safe_path($task_checkout->{checkout});
     if ($review && defined $task_checkout->{baseSha} && $task_checkout->{baseSha} ne ($ARGV[1] // '')) {
         die "Review base differs from selected product base\n";
     }
     print "Task product: $repo\nCheckout path: $product\n";
-}
-if ($handover || $feature) {
+    if ($review) {
+        require "$Bin/review-diff.pl";
+        review_diff($product, @ARGV);
+        exit 0;
+    }
     require "$Bin/task-start.pl";
     require "$Bin/handover.pl";
-    if ($handover) { update_handover($product, @ARGV) }
-    else { require "$Bin/feature-state.pl"; feature_state($product, @ARGV) }
-    exit 0;
-}
-if ($review) {
-    require "$Bin/review-diff.pl";
-    review_diff($product, @ARGV);
+    if ($handover) { update_handover($task_checkout, @ARGV) }
+    else { require "$Bin/feature-state.pl"; feature_state($task_checkout, @ARGV) }
     exit 0;
 }
 if ($doctor) {

@@ -123,25 +123,28 @@ test('workspace checks report configuration, rule ownership and template drift t
   assert.equal(readFileSync(charter, 'utf8'), charterText);
 });
 
-test('workspace checks understand namespaced tasks and per-product artifacts', t => {
+test('workspace checks expect reports at the root of each namespaced task', t => {
   const {root, workspaceCheck} = workspace(t);
   const code = 'feature/BP-123';
   const task = join(root, 'memory/tasks', code);
-  mkdirSync(join(task, 'repos/app'), {recursive:true});
   mkdirSync(join(task, 'tracker/task-attachment'), {recursive:true});
   mkdirSync(join(task, 'screenshots'), {recursive:true});
-  for (const file of ['checkouts.json', 'repos/app/feature-state.json', 'repos/app/early-review.md',
-    'repos/app/opponent-report.md', 'tracker/task.md', 'tracker/task-attachment/raw.txt', 'qa.jsonl', 'BP-123-qa.html']) {
+  for (const file of ['checkouts.json', 'feature-state.json', 'early-review.md',
+    'opponent-report.md', 'tracker/task.md', 'tracker/task-attachment/raw.txt', 'qa.jsonl', 'BP-123-qa.html']) {
     writeFileSync(join(task, file), 'fixture\n');
   }
   const clean = workspaceCheck();
   assert.equal(clean.status, 0, clean.stdout + clean.stderr);
-  writeFileSync(join(task, 'repos/app/draft.md'), 'draft\n');
+  mkdirSync(join(task, 'repos/app'), {recursive:true});
+  writeFileSync(join(task, 'repos/app/test-cases.md'), 'Old layout\n');
+  writeFileSync(join(task, 'draft.md'), 'draft\n');
   writeFileSync(join(root, 'memory/tasks/loose.tmp'), 'temporary\n');
   const result = workspaceCheck();
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /FAIL\s+task-artifacts/);
-  assert.match(result.stdout, /memory\/tasks\/feature\/BP-123\/repos\/app\/draft\.md/);
+  assert.match(result.stdout, /memory\/tasks\/feature\/BP-123\/repos: артефакт вне списка/);
+  assert.match(result.stdout, /memory\/tasks\/feature\/BP-123\/draft\.md/);
+  assert.equal(readFileSync(join(task, 'repos/app/test-cases.md'), 'utf8'), 'Old layout\n');
   assert.match(result.stdout, /memory\/tasks\/loose\.tmp/);
 });
 
