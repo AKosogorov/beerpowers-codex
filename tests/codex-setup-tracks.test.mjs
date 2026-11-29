@@ -178,26 +178,37 @@ test('role engine update keeps project paragraphs, fenced examples and a manual 
     newTemplate.replace(replacement, old), true, 'testing'), /Conflict.*phase/);
 });
 
-test('migration replaces the archived role index guidance once and preserves notes, links and conflicting feedback', t => {
+test('setup copies a populated role index verbatim and update replaces only the empty placeholder', t => {
   const f = fixture(t);
   const source = '.claude/agent-memory/architect-agent/', target = '.codex/agent-memory/architect/';
   const policy = 'Сюда — только `feedback_*.md`: поправки человека к работе роли. Знание о проекте — в `memory/`\r\n' +
     'по таблице «Куда класть находку» `memory/MEMORY.md`; правило — charter, «Память роли — только\r\nобратная связь человека».';
-  const intro = '# Память роли architect-agent\r\n\r\n' + policy + '\r\n\r\n';
-  const notes = 'Прочитай до оценки.\r\n\r\n- [Слова автора](feedback_topic.md) — по запросу.\r\n  Подпункт.  \r\n\r\nПосле ссылки.';
+  const intro = '\ufeff# Память роли architect-agent\r\n\r\n' + policy + '\r\n\r\n';
+  const notes = 'пока пусто\r\n\r\n- [Слова автора](feedback_topic.md) — по запросу.\r\n  Подпункт.  \r\n\r\nПосле ссылки.';
   const detail = Buffer.from('\ufeff---\r\nsource: transcript\r\n---\r\n«Слова автора»  ');
   f.put(source + 'MEMORY.md', intro + notes);
   f.put(source + 'feedback_topic.md', detail);
   f.setup('apply');
-  const canonical = readFileSync(join(pkg,'templates/role-memory/MEMORY.md'),'utf8').replace(/\r?\n/g,'\r\n');
-  const expected = canonical + '\r\n' + notes;
-  assert.equal(f.read(target + 'MEMORY.md'), expected);
+  assert.equal(f.read(target + 'MEMORY.md'), intro + notes);
   assert.deepEqual(readFileSync(join(f.root, target + 'feedback_topic.md')), detail);
   assert.match(f.setup('apply'), /^No changes\.$/m);
-  f.put(target + 'MEMORY.md', intro + notes);
-  assert.match(f.setup('plan'), /UPDATE \.codex\/agent-memory\/architect\/MEMORY.md/);
+  const canonical = readFileSync(join(pkg,'templates/role-memory/MEMORY.md'),'utf8');
+  f.put(target + 'MEMORY.md', canonical);
+  assert.match(f.setup('apply'), /^No changes\.$/m);
+  assert.equal(f.read(target + 'MEMORY.md'), canonical);
+  const placeholder = '\ufeff# Память роли architect-agent\r\n\r\nпока пусто\r\n';
+  f.put(target + 'MEMORY.md', placeholder);
+  const plan = f.update();
+  assert.ok(plan.changes.some(change => change.path === target + 'MEMORY.md'));
+  assert.equal(f.read(target + 'MEMORY.md'), placeholder);
+  f.node('update.mjs', 'apply', plan.planId);
+  const pointer = policy.replaceAll('\r\n', ' ');
+  assert.equal(f.read(target + 'MEMORY.md'), placeholder.replace('пока пусто', pointer));
+  assert.equal(f.read(source + 'MEMORY.md'), intro + notes);
+  assert.deepEqual(f.update().changes, []);
+  f.put(target + 'MEMORY.md', 'пока пусто');
   f.setup('apply');
-  assert.equal(f.read(target + 'MEMORY.md'), expected);
+  assert.equal(f.read(target + 'MEMORY.md'), pointer);
   const own = '# Своя памятка\r\nМоё правило.  ';
   f.put(target + 'MEMORY.md', own);
   assert.match(f.setup('apply'), /^No changes\.$/m);

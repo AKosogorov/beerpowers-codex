@@ -80,37 +80,8 @@ function conditionalBlocks(body, file, ui) {
   return body;
 }
 
-const archiveMemoryGuidance = 'Сюда — только `feedback_*.md`: поправки человека к работе роли. Знание о проекте — в `memory/` ' +
+const roleMemoryPointer = 'Сюда — только `feedback_*.md`: поправки человека к работе роли. Знание о проекте — в `memory/` ' +
   'по таблице «Куда класть находку» `memory/MEMORY.md`; правило — charter, «Память роли — только обратная связь человека».';
-
-// Полный шаблон индекса 0.10.0 до миграции памяти в 0.12.0.
-const previousMemoryIndex = [
-  '# Память роли',
-  'Открой этот индекс при каждом назначении роли. Прочитай перечисленные здесь поправки, относящиеся к текущему заданию. Каталог принадлежит роли, в которой получена обратная связь.',
-  'Сохраняй только явную обратную связь человека о работе этой роли. Каждая поправка — отдельный `feedback_<тема>.md` рядом с индексом. Укажи дату, точную цитату или ссылку на неё, контекст применения и ожидаемое поведение. Добавь в индекс ссылку и краткий повод прочитать её. При уточнении сохрани историю смысла и обнови указатель. Вывод самого агента не является обратной связью человека.',
-  'Проектные правила, факты о коде и результаты проверок размещаются по индексу `memory/MEMORY.md`. Состояние задачи, SHA, временные заметки и передача между фазами принадлежат папке задачи.',
-  '## Поправки',
-  'Добавляй ссылки при появлении обратной связи.',
-].join('\n\n') + '\n';
-
-function migrateMemoryIndex(archive, canonical, agentName) {
-  if (archive === null) return canonical;
-  const text = archive.replace(/^\uFEFF/, '');
-  const eol = nl(text);
-  const owned = new Set(['# Память роли ' + agentName, archiveMemoryGuidance, ...canonical.trim().split(/\r?\n\s*\r?\n/)]);
-  const prose = new Set([...markupLines(text)].map(row => row.start));
-  // Пропускаем только целые служебные абзацы. Текст вокруг ссылок, сами ссылки
-  // и фрагменты в fenced-примерах остаются с исходными пробелами и окончаниями строк.
-  const parts = text.split(/(\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*)/);
-  let notes = '', offset = 0;
-  for (let i = 0; i < parts.length; i += 2) {
-    const paragraph = parts[i], space = parts[i+1] ?? '';
-    const recognized = prose.has(offset) && owned.has(paragraph.trim().replace(/\s+/g, ' '));
-    if (paragraph.trim() && !recognized) notes += paragraph + space;
-    offset += paragraph.length + space.length;
-  }
-  return canonical.replace(/\r?\n/g, eol) + (notes ? eol + notes : '');
-}
 
 // Два независимых якоря для вставки нового блока: следующий реальный заголовок или
 // следующий именованный блок. Заголовки из примеров ADR/PRD за якоря не принимаются.
@@ -277,14 +248,11 @@ export function planRoles(input) {
     if (!fields.memory && !entries(sourceDir).length) continue;
     const dir = (fields.memory === 'local' ? '.codex/agent-memory-local/' : '.codex/agent-memory/') + role;
     const indexPath = dir + '/MEMORY.md', index = read(indexPath);
-    const oldIndex = read(sourceDir + '/MEMORY.md');
-    const oldGenerated = index && index === oldIndex && index.trimStart().replace(/\s+/g,' ').startsWith(
-      '# Память роли ' + file.slice(0,-3) + ' ' + archiveMemoryGuidance);
-    if (index === null || oldGenerated || normalize(index) === normalize(memoryTemplate) ||
-        normalize(index) === previousMemoryIndex) {
-      const canonical = memoryTemplate.replace(/\r?\n/g, nl(index));
-      change(indexPath, index, migrateMemoryIndex(oldIndex, canonical, file.slice(0,-3)));
-    }
+    const sourceIndex = index ?? read(sourceDir + '/MEMORY.md') ?? memoryTemplate;
+    // Старый setup создавал заголовок и одну строку-заглушку.
+    const body = sourceIndex.trim().replace(/^#[ \t]+[^\r\n]+\r?\n/, '').trim();
+    const updated = body === 'пока пусто' ? sourceIndex.replace(/пока пусто(?=\s*$)/u, roleMemoryPointer) : sourceIndex;
+    change(indexPath, index, updated);
     for (const name of entries(sourceDir).filter(n => /^feedback_[^/\\]+\.md$/.test(n))) {
       const target = dir + '/' + name, existing = read(target);
       const original = read(sourceDir + '/' + name);
