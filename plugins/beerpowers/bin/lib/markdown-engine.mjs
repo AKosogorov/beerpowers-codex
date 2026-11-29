@@ -28,18 +28,31 @@ export function blocks(text, path) {
   return found;
 }
 
-// Сравниваем только текст между найденными по имени границами, с учётом CRLF.
-export function assertBlockVersion(file, found, current, prior) {
-  const text = found.text.replaceAll('\r\n', '\n');
-  if ([current, prior].some(block => block && block.text.replaceAll('\r\n', '\n') === text)) return;
-  throw Error('Conflict ' + file + ' [' + found.name + ']: изменён управляемый блок\n' +
-    'В проекте:\n' + found.text + '\nВ шаблоне:\n' + current.text);
+// При построении плана сохраняем все конфликты. Отдельный setup завершается сразу.
+export function blockConflict(file, name, reason, found, current, migration) {
+  const message = 'Conflict ' + (migration?.path ?? file) + ' [' + name + ']: ' + reason +
+    '\nВ проекте:\n' + (found?.text ?? '(блок отсутствует)') +
+    '\nВ шаблоне:\n' + (current?.text ?? '(блок отсутствует)');
+  if (!migration) throw Error(message);
+  migration.conflicts.push(message);
+  return false;
 }
 
-export function assertNoRemovedBlocks(file, existing, expected, prior) {
+export function assertBlockVersion(file, found, current, prior, migration) {
+  const text = found.text.replaceAll('\r\n', '\n');
+  if (current.text.replaceAll('\r\n', '\n') === text) return true;
+  const previous = prior?.text.replaceAll('\r\n', '\n') ??
+    migration?.history(migration.source ?? file, found.name, current.text);
+  if (previous === text) return true;
+  const reason = previous == null ? 'недостаточно данных о прежнем тексте блока' :
+    'изменён управляемый блок; источник сравнения: ' + (prior ? 'шаблон пакета' : 'реестр миграций');
+  return blockConflict(file, found.name, reason, found, current, migration);
+}
+
+export function assertNoRemovedBlocks(file, existing, expected, prior, migration) {
   for (const [name, block] of existing) {
     if (!expected.has(name) && prior?.has(name)) {
-      throw Error('Conflict ' + file + ' [' + name + ']: блок удалён из шаблона без записи миграции.\nВ проекте:\n' + block.text);
+      blockConflict(file, name, 'блок удалён из шаблона без записи миграции', block, null, migration);
     }
   }
 }

@@ -43,5 +43,5 @@ export function setupAdditions(root, pkg, previous) {
     const addition = readFileSync(workspacePath(root, '.claude/git-settings.local.json'));
     changes.push({path, action:'CREATE', addition});
   }
-  return {changes, advisories: plan.advisories ?? []};
+  return {changes, conflicts:plan.conflicts ?? [], advisories: plan.advisories ?? []};
 }

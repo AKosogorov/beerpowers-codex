@@ -417,3 +417,23 @@ test('rollback of a known schema changes only the two stamps, preserving newer p
   for (const key of Object.keys(before).filter(k => k !== charter && k !== workspace)) assert.equal(after[key], before[key]);
   assert.deepEqual(ws.plan().changes, []);
 });
+
+test('plan reports manual and unverifiable blocks together and blocks a previously valid apply', t => {
+  const ws = fixture(t);
+  const approved = ws.plan();
+  ws.put('AGENTS.md', ws.read('AGENTS.md').replace('Прочитай', 'Ручной вход: прочитай'));
+  const path = 'memory/project/safety-rules.md';
+  const memory = readFileSync(join(packageRoot, 'templates', path), 'utf8');
+  ws.put(path, memory.replace('<!-- beerpowers:engine never-generic -->', '$&\nРучное правило.'));
+  const snapshot = ws.snapshot();
+  const result = ws.run('plan');
+  assert.equal(result.status, 1);
+  const {conflicts, changes, planId} = JSON.parse(result.stdout);
+  assert.equal(conflicts.length, 2, result.stderr);
+  assert.ok(conflicts.some(message => message.includes('[entry]') && message.includes('реестр миграций')));
+  assert.ok(conflicts.some(message => message.includes('[never-generic]') && message.includes('недостаточно данных')));
+  assert.ok(changes.length);
+  assert.equal(planId, undefined);
+  assert.equal(ws.run('apply', approved.planId).status, 1);
+  assert.deepEqual(ws.snapshot(), snapshot);
+});

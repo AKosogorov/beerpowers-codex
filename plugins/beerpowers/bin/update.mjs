@@ -7,7 +7,8 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { markupLines, blocks } from './lib/markdown-engine.mjs';
+import { compareVersion, migrationHistory } from './lib/block-migrations.mjs';
+import { assertBlockVersion, markupLines, blocks } from './lib/markdown-engine.mjs';
 import { refreshRole } from './lib/role-setup.mjs';
 import { parseFrontmatter } from './lib/role-metadata.mjs';
 import { readdirSync } from 'node:fs';
@@ -31,11 +32,6 @@ const rules = [
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const normalize = text => text.replaceAll('\r\n', '\n');
 const validVersion = value => typeof value === 'string' && /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(value);
-function compareVersion(left, right) {
-  const a = left.split('.').map(BigInt), b = right.split('.').map(BigInt);
-  const different = a.findIndex((v, i) => v !== b[i]);
-  return different < 0 ? 0 : Math.sign(Number(a[different] - b[different]));
-}
 function read(path) {
   if (!lstatSync(path).isFile()) throw Error('Expected regular file: ' + path);
   return new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(readFileSync(path));
@@ -83,7 +79,7 @@ function template(dir, file, name) {
   return block;
 }
 
-function migrateText(text, path, file, name, from, to, previous) {
+function migrateText(text, path, file, name, from, to, previous, migration) {
   const canonical = template(pkg, file, name);
   if (!canonical) throw Error('Missing engine template: ' + file);
   const current = blocks(text, path).get(name);
@@ -99,12 +95,11 @@ function migrateText(text, path, file, name, from, to, previous) {
     after += (after.endsWith('\n') ? newline : newline + newline) + addition + newline;
     actions.push('add ' + name);
   } else if (normalize(current.text) !== canonical) {
-    const prior = template(previous, file, name) ?? documentedPrevious(path, name, from, to);
-    if (normalize(current.text) !== prior) {
-      throw Error('Conflict ' + path + ' [' + name + ']\nWorkspace:\n' + current.text + '\nPackage:\n' + canonical);
+    const prior = template(previous, file, name);
+    if (assertBlockVersion(path, current, {text:canonical}, prior && {text:prior}, migration)) {
+      after = after.slice(0, current.start) + addition + after.slice(current.end);
+      actions.push('replace ' + name);
     }
-    after = after.slice(0, current.start) + addition + after.slice(current.end);
-    actions.push('replace ' + name);
   }
   if (name === 'codex-memory' && current && compareVersion(from, '0.11.0') < 0) {
     const oldJournal = /^(- \[Журнал уроков\]\(retro-log\.md\) — приёмы, которые стоит повторять; раздел «Прецеденты правил» — даты и задачи, на которых написаны правила charter и )\x60team-lead\.md\x60$/;
@@ -147,22 +142,6 @@ function migrateText(text, path, file, name, from, to, previous) {
   return {after, actions, beforeStamp};
 }
 
-// Реестр может привести исходный текст блока прямо в записи перехода. Берём
-// ближайший применимый переход, для которого указан этот файл и блок.
-function documentedPrevious(path, name, from, to) {
-  const registry = normalize(read(workspacePath(pkg, 'reference/migrations.md')));
-  const sections = registry.split(/^## (\d+\.\d+\.\d+)[ \t]*\n/gm);
-  for (let i = sections.length - 2; i > 0; i -= 2) {
-    if (compareVersion(sections[i], from) <= 0 || compareVersion(sections[i], to) > 0) continue;
-    for (const [, file, text] of sections[i+1].matchAll(/^```markdown previous=(\S+)\n([\s\S]*?)^```[ \t]*$/gm)) {
-      if (file !== path) continue;
-      const block = blocks(text, path).get(name);
-      if (block) return block.text;
-    }
-  }
-  return null;
-}
-
 function plan(previous) {
   const to = manifest(pkg).version;
   const original = read(workspacePath(root, configPath));
@@ -203,6 +182,7 @@ function plan(previous) {
     doc.actions.push('rollback charter stamp only');
   }
   const setup = downgrade ? {changes:[], advisories:[]} : setupAdditions(root, pkg, previous);
+  const migration = {history:migrationHistory(from, to), conflicts:setup.conflicts ?? []};
   for (const {path, action, addition} of setup.changes) {
     const doc = document(path);
     if ((action === 'CREATE') !== (doc.after === null) || path === configPath) {
@@ -219,11 +199,12 @@ function plan(previous) {
       const prior = previous && workspacePath(previous, resource);
       const priorText = prior && lstatSync(prior, {throwIfNoEntry:false}) ? read(prior) : template(previous, file, name);
       const refreshed = refreshCharter({file, text:doc.after, ui:config.ui === true, version:from, skipBlock:name,
+        migration:{...migration, path, source:path},
         template:normalize(read(workspacePath(pkg,resource))), prior:priorText});
       if (refreshed !== doc.after) doc.actions.push('restore ' + file + ' engine sections');
       doc.after = refreshed;
     }
-    const edit = migrateText(doc.after, path, file, name, from, to, previous);
+    const edit = migrateText(doc.after, path, file, name, from, to, previous, migration);
     doc.after = edit.after;
     doc.actions.push(...edit.actions);
     if (name === 'codex-team') doc.beforeStamp = edit.beforeStamp;
@@ -245,7 +226,8 @@ function plan(previous) {
       const source = 'templates/roles/' + name + '.md';
       const prior = previous && workspacePath(previous, source);
       const refreshed = refreshRole(doc.after, read(workspacePath(pkg, source)),
-        prior && lstatSync(prior,{throwIfNoEntry:false}) ? read(prior) : null, config.ui === true, doc.path);
+        prior && lstatSync(prior,{throwIfNoEntry:false}) ? read(prior) : null, config.ui === true, doc.path,
+        {migration:{...migration, source:'.codex/agents/' + name + '-agent.md'}});
       if (refreshed !== doc.after) doc.actions.push('update role engine blocks');
       doc.after = refreshed;
     }
@@ -258,6 +240,7 @@ function plan(previous) {
   }));
   const summary = {from, to, changes: changes.map(({path, actions, beforeHash, afterHash}) => ({path, actions, beforeHash, afterHash}))};
   if (setup.advisories.length) summary.advisories = setup.advisories;
+  if (migration.conflicts.length) return {changes, summary:{...summary, conflicts:[...new Set(migration.conflicts)]}};
   return {changes, summary: {...summary, planId: sha(JSON.stringify([root, summary]))}};
 }
 
@@ -327,6 +310,7 @@ async function main(args) {
   let result;
   await withWorkspaceLock(() => {
     const {summary, changes} = plan(previous);
+    if (summary.conflicts) throw Error(summary.conflicts.join('\n\n'));
     if (summary.planId !== id) throw Error('Stale plan ID. Run plan again.');
     const stamps = [];
     for (const change of changes) {
@@ -345,7 +329,12 @@ async function main(args) {
   return result;
 }
 try {
-  console.log(JSON.stringify(await main(process.argv.slice(2)), null, 2));
+  const summary = await main(process.argv.slice(2));
+  console.log(JSON.stringify(summary, null, 2));
+  if (summary.conflicts) {
+    console.error(summary.conflicts.join('\n\n'));
+    process.exitCode = 1;
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

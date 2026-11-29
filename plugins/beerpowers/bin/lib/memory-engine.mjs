@@ -1,10 +1,11 @@
 // Переносит только именованные секции общей памяти. Файлы и текст вне них принадлежат проекту.
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { assertBlockVersion, assertNoRemovedBlocks, blocks } from './markdown-engine.mjs';
+import { migrationHistory } from './block-migrations.mjs';
+import { assertBlockVersion, assertNoRemovedBlocks, blockConflict, blocks } from './markdown-engine.mjs';
 import { workspacePath } from './ui-workspace.mjs';
 
-export function refreshMemory(text, template, path, previous) {
+export function refreshMemory(text, template, path, previous, migration) {
   const found = blocks(text, path);
   if (!found.size) return text;
   const canonical = blocks(template.replaceAll('\r\n', '\n'), path);
@@ -15,11 +16,11 @@ export function refreshMemory(text, template, path, previous) {
     prior.delete(name);
   }
 
-  assertNoRemovedBlocks(path, found, canonical, prior);
+  assertNoRemovedBlocks(path, found, canonical, prior, migration);
   for (const old of [...found.values()].reverse()) {
     const next = canonical.get(old.name);
     if (!next || old.text.replaceAll('\r\n', '\n') === next.text) continue;
-    assertBlockVersion(path, old, next, prior.get(old.name));
+    if (!assertBlockVersion(path, old, next, prior.get(old.name), migration)) continue;
     const nl = old.text.includes('\r\n') ? '\r\n' : '\n';
     text = text.slice(0, old.start) + next.text.replaceAll('\n', nl) + text.slice(old.end);
   }
@@ -34,14 +35,15 @@ export function refreshMemory(text, template, path, previous) {
       text = text.slice(0, offset) + next.text.replaceAll('\n', nl) + nl + nl + text.slice(offset);
       continue;
     }
-    throw Error('Conflict ' + path + ' [' + name + ']: место добавления блока требует записи миграции');
+    blockConflict(path, name, 'место добавления блока требует записи миграции', null, next, migration);
   }
   return text;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { documents, check, previous } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  const { documents, check, previous, from, to } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
   const changes = {};
+  const migration = from ? {history:migrationHistory(from, to), conflicts:[]} : null;
   for (const [path, text] of Object.entries(documents)) {
     if (check) {
       blocks(text, path);
@@ -49,8 +51,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }
     const template = readFileSync(new URL('../../templates/' + path, import.meta.url), 'utf8');
     const old = previous && workspacePath(previous, 'templates/' + path);
-    const updated = refreshMemory(text, template, path, old && existsSync(old) ? readFileSync(old, 'utf8') : null);
+    const updated = refreshMemory(text, template, path, old && existsSync(old) ? readFileSync(old, 'utf8') : null, migration);
     if (text !== updated) changes[path] = updated;
   }
-  process.stdout.write(JSON.stringify(changes));
+  process.stdout.write(JSON.stringify({changes, conflicts:migration?.conflicts ?? []}));
 }

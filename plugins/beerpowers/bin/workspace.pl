@@ -48,7 +48,7 @@ my $source = $ENV{BEERPOWERS_TEST_SOURCE} // '';
 my $doctor = $mode eq 'doctor' || $operation;
 $ENV{GIT_OPTIONAL_LOCKS} = 0 if $operation;
 my $json = JSON::PP->new->utf8->canonical->pretty;
-my (@changes, @errors, @advisories);
+my (@changes, @errors, @advisories, @conflicts);
 
 sub read_file {
     my ($path) = @_;
@@ -1093,8 +1093,11 @@ unless ($operation) {
         $docs{$path} = decode('UTF-8', $body, FB_CROAK);
     }
     if (%docs) {
-        my $edits = parse_json(render_json('memory-engine', {documents => \%docs, check => $doctor ? JSON::PP::true : JSON::PP::false,
-            previous => $machine_plan ? $ENV{BEERPOWERS_PREVIOUS_PACKAGE} : undef}));
+        my $result = parse_json(render_json('memory-engine', {documents => \%docs, check => $doctor ? JSON::PP::true : JSON::PP::false,
+            previous => $machine_plan ? $ENV{BEERPOWERS_PREVIOUS_PACKAGE} : undef,
+            from => $machine_plan && $saved_workspace ? $saved_workspace->{beerpowers} : undef, to => $version}));
+        my $edits = $result->{changes};
+        push @conflicts, @{$result->{conflicts}};
         for my $path (sort keys %$edits) {
             my $body = encode('UTF-8', $edits->{$path});
             my $change = $pending{$path};
@@ -1169,7 +1172,7 @@ if ($machine_plan) {
            content => encode_base64($content, '') };
     } @changes;
     print STDOUT $json->encode({format => 1, changes => \@plan, $copy_private ? (copyPrivateGit => JSON::PP::true) : (),
-        @advisories ? (advisories => \@advisories) : ()});
+        @conflicts ? (conflicts => \@conflicts) : (), @advisories ? (advisories => \@advisories) : ()});
     exit 0;
 }
 unless (@changes || $copy_private) { print "No changes.\n"; exit 0 }
