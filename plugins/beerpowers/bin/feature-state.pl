@@ -4,7 +4,6 @@ use warnings;
 use Digest::SHA qw(sha256_hex);
 use Encode qw(encode);
 use Fcntl qw(:flock);
-use File::Path qw(make_path);
 
 # The lead records observed results. Files contain the actual design, review
 # and test evidence; this cursor enforces order, revision and retry safety.
@@ -34,8 +33,7 @@ my %gate = (
 );
 
 sub read_feature_state {
-    my ($bytes) = @_;
-    my $state = parse_json($bytes);
+    my ($state) = @_;
     die "Unrecognized feature state; inspect feature-state.json\n" unless ref($state) eq 'HASH'
         && ($state->{format} // '') eq 'beerpowers-feature-1'
         && ($state->{head} // '') =~ /\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/
@@ -48,19 +46,20 @@ sub read_feature_state {
 }
 
 sub feature_report {
-    my ($dir, $name) = @_;
+    my ($dir, $name, $repo, @options) = @_;
     my $path = task_path("$dir/$name");
     die "Expected a regular report: $path\n" unless -f $path;
+    return task_node_output('lib/task-report.mjs', $path, $repo, @options) if defined $repo;
     return read_file($path);
 }
 
 sub verify_feature_reports {
-    my ($dir, $state, $editing) = @_;
+    my ($dir, $state, $repo, $editing) = @_;
     for my $name (keys %{$state->{reports}}) {
         die "Unexpected report in state\n" unless $name =~ /\A(?:design-brief|early-review|test-cases|opponent-report|review-report)\.md\z/;
         next if $name eq ($editing // '');
         die "Changed evidence: $name; reconcile and replan\n"
-            unless sha256_hex(feature_report($dir, $name)) eq $state->{reports}{$name};
+            unless sha256_hex(feature_report($dir, $name, $repo)) eq $state->{reports}{$name};
     }
 }
 
@@ -81,14 +80,28 @@ sub check_test_commits {
     }
 }
 
+sub feature_cursor {
+    my ($document, $record) = @_;
+    return unless defined $document;
+    if (($document->{format} // '') eq 'beerpowers-feature-projects-1') {
+        die "Expected feature states by project\n" unless ref($document->{projects}) eq 'HASH';
+        my $entry = $document->{projects}{$record->{name}};
+        return defined $entry ? read_feature_state($entry) : undef;
+    }
+    die "Assign the existing feature state to its project before continuing\n" if $record->{multi};
+    return read_feature_state($document);
+}
+
 sub feature_check_completed {
-    my ($dir, $head, $data, $brief) = @_;
-    my $state = read_feature_state(feature_report($dir, 'feature-state.json'));
-    die "Feature gates incomplete or stale\n" unless $state->{next} eq 'done'
+    my ($dir, $head, $data, $brief, $record) = @_;
+    my $document = parse_json(feature_report($dir, 'feature-state.json'));
+    my $state = feature_cursor($document, $record);
+    die "Feature gates incomplete or stale\n" unless $state && $state->{next} eq 'done'
         && $state->{head} eq $head && $state->{base} eq task_text($data, 'base')
         && $state->{brief} eq feature_brief_hash($brief);
-    verify_feature_reports($dir, $state);
+    verify_feature_reports($dir, $state, $document->{projects} ? $record->{name} : undef);
     verify_feature_widths($state, $brief);
+    return $document->{format} eq 'beerpowers-feature-projects-1' ? $record->{name} : undef;
 }
 
 sub feature_options {
@@ -122,15 +135,15 @@ sub verify_feature_widths {
 }
 
 sub feature_state {
-    my ($product, $code, $event) = @_;
+    my ($record, $code, $event) = @_;
+    my $product = $record->{checkout};
     die "Expected feature-state <task> [event]\n" unless @_ == 2 || @_ == 3;
     validate_task_name($code);
     my $task = task_path("memory/tasks/$code");
-    my ($dir, $record) = product_evidence($task, $product);
     my $brief = handover_bytes("$task/preflight.md") // '';
     die "Missing task directory: $task\n" unless -d $task;
     my $class = task_class($brief);
-    die "Expected a prepared feature\n" if defined($class) && $class ne 'feature' && !-f task_path("$dir/feature-state.json");
+    die "Expected a prepared feature\n" if defined($class) && $class ne 'feature' && !-f task_path("$task/feature-state.json");
     die "Wrong product checkout\n" unless git_output('-C', $product, 'symbolic-ref', '--quiet', '--short', 'HEAD') eq "$code\n";
     my $lock;
     if (defined $event) {
@@ -142,14 +155,16 @@ sub feature_state {
     my $head = git_output('-C', $product, 'rev-parse', 'HEAD');
     chomp $head;
     my $base = $record->{baseSha} // die "Cannot resolve feature base for $product; check git-flow.md and the product profile\n";
-    my $path = task_path("$dir/feature-state.json");
+    my $path = task_path("$task/feature-state.json");
     die "Expected regular file: $path\n" if -e $path && !-f $path;
     my $bytes = -f $path ? read_file($path) : undef;
     my $digest = defined $bytes ? sha256_hex($bytes) : 'missing';
-    my $state = defined $bytes ? read_feature_state($bytes) : undef;
+    my $document = defined $bytes ? parse_json($bytes) : undef;
+    my $state = feature_cursor($document, $record);
+    my $repo = $record->{multi} || ($document && $document->{projects}) ? $record->{name} : undef;
     my $brief_hash = feature_brief_hash($brief);
     if (!defined $event) {
-        print "Evidence directory: $dir\nBase: $base\nSource: $head\nState digest: $digest\n";
+        print "Evidence directory: $task\nBase: $base\nSource: $head\nState digest: $digest\n";
         print "Intake: ", task_intake(), "\n";
         if ($state) {
             print "Mode: $state->{mode}\nRecorded source: $state->{head}\n";
@@ -189,8 +204,8 @@ sub feature_state {
             # Decisions under the previous acceptance criteria remain history,
             # even when the product commit itself has not changed.
             for my $name (qw(design-brief.md early-review.md test-cases.md opponent-report.md review-report.md)) {
-                next unless -e task_path("$dir/$name");
-                my $old = report_observations(feature_report($dir, $name));
+                next unless -e task_path("$task/$name");
+                my $old = report_observations(feature_report($task, $name, $repo, '--if-present'));
                 $state->{observations}{$name} = {length => length($old), hash => sha256_hex($old)};
             }
         } else {
@@ -238,9 +253,9 @@ sub feature_state {
                 die "Expected nonempty product diff for implementation\n"
                     if $event =~ /\A(?:implemented|fixed)\z/
                     && !length git_output('-C', $product, 'diff', '--name-only', $base, $head, '--');
-                verify_feature_reports($dir, $state, $name);
+                verify_feature_reports($task, $state, $repo, $name);
                 if (defined $name) {
-                    my $report = feature_report($dir, $name);
+                    my $report = feature_report($task, $name, $repo);
                     my $observations = report_observations($report);
                     my $new = $observations;
                     if (my $old = $state->{observations}{$name}) {
@@ -286,8 +301,11 @@ sub feature_state {
     die "Preflight changed while recording gate\n" if (handover_bytes("$task/preflight.md") // '') ne $brief;
     die "Feature state changed while recording gate\n" unless
         defined($bytes) ? -f $path && read_file($path) eq $bytes : !-e $path;
-    make_path(task_path($dir)) unless -d $dir;
-    publish_task_file($path, JSON::PP->new->utf8->pretty->canonical->encode($state));
+    if (defined $repo) {
+        $document //= {format => 'beerpowers-feature-projects-1', projects => {}};
+        $document->{projects}{$repo} = $state;
+    } else { $document = $state }
+    publish_task_file($path, JSON::PP->new->utf8->pretty->canonical->encode($document));
     print "Mode: $state->{mode}\nNext: $state->{next}\n";
 }
 

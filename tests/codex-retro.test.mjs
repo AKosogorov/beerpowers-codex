@@ -59,44 +59,47 @@ function fixture(t) {
   return {temp, root, product, write, git, run, invoke, read: rel => readFileSync(join(root, rel), 'utf8')};
 }
 
-test('retro scopes task evidence to registered products and protects manual files and paused work', t => {
+test('retro reads one report for multiple projects and protects paused work and manual files', t => {
   const f = fixture(t), code = 'fix/done', dir = 'memory/tasks/' + code;
   const api = join(f.root, 'projects/api');
   f.git(f.root, 'clone', '-q', join(f.temp, 'origin.git'), api);
   f.git(api, 'branch', code);
-  f.write(dir + '/checkouts.json', JSON.stringify({repos: ['books','api'].map(name =>
-    ({name, checkout: 'projects/' + name, base: 'main'}))}));
-  const source = 'repos/api/test-cases.md';
-  f.write(dir + '/' + source, 'API test passed\n');
-  f.write(dir + '/repos/books/test-cases.md', 'Books test passed\n');
+  const base = f.git(api, 'rev-parse', 'main');
+  f.write(dir + '/preflight.md', f.read(dir + '/preflight.md') + '\nBase-SHA books: ' + base + '\nBase-SHA api: ' + base + '\n');
+  const source = 'test-cases.md';
+  f.write(dir + '/' + source, '## Проект books\nBooks test passed\n\n## Проект api\nAPI test passed\n');
   f.git(f.root, 'add', dir);
   f.git(f.root, 'commit', '-qm', 'product evidence');
   const plan = () => f.run(['plan', code]).tasks[0];
   const row = plan();
-  const lesson = {source, line: 1, trigger: 'меняется API', action: 'проверь API',
+  const lesson = {source, line: 5, trigger: 'меняется API', action: 'проверь API',
     verification: {author:'tester', checkedBy:'team-lead', repo:'api', sha:row.targets.api.sha,
       observed:'2026-01-14', kind:'fact', status:'reproduced', proof:'API test passed'}};
-  const proposal = {date:'2026-01-15', evidenceId:row.evidenceId, review:'Проверены оба продукта.', lessons:[lesson]};
+  const proposal = {date:'2026-01-15', evidenceId:row.evidenceId, review:'Проверены оба проекта.', lessons:[lesson]};
   assert.equal(f.run(['distill', code], proposal).written, 2);
   assert.ok(Object.hasOwn(row.sources, source));
-  assert.ok(Object.hasOwn(row.sources, 'repos/books/test-cases.md'));
+  assert.deepEqual(Object.keys(row.targets).sort(), ['api', 'books']);
   assert.equal(plan().cleanupCandidate, true);
   const journal = f.read('memory/retro-log.md');
   const spoofed = {...lesson, verification:{...lesson.verification, repo:'books', sha:row.targets.books.sha}};
-  assert.match(f.invoke(['distill', code], {...proposal, lessons:[spoofed]}).stderr, /product/i);
+  assert.match(f.invoke(['distill', code], {...proposal, lessons:[spoofed]}).stderr, /different projects/i);
   f.write(dir + '/' + source, 'API report revised\n');
   assert.notEqual(plan().evidenceId, row.evidenceId);
   assert.match(f.invoke(['distill', code], proposal).stderr, /Evidence changed/);
   assert.equal(f.read('memory/retro-log.md'), journal);
-  f.write(dir + '/repos/api/handover.md', '## Пауза\n');
-  f.write(dir + '/repos/api/local-notes.md', 'Manual notes\n');
-  f.write(dir + '/repos/unknown/test-cases.md', 'Unregistered\n');
-  linkSync(join(api, 'readme'), join(f.root, dir, 'repos/api/review-report.md'));
-  symlinkSync(api, join(f.root, dir, 'repos/api/linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  f.write(dir + '/handover.md', '## Пауза\n');
+  f.write(dir + '/local-notes.md', 'Manual notes\n');
+  f.git(f.root, 'clone', '-q', join(f.temp, 'origin.git'), join(f.root, 'projects/unused'));
+  const oldFile = dir + '/repos/unused/test-cases.md';
+  f.write(oldFile, 'Old layout\n');
+  linkSync(join(api, 'readme'), join(f.root, dir, 'early-review.md'));
+  symlinkSync(api, join(f.root, dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
   const guarded = plan();
   assert.equal(guarded.paused, true);
-  assert.deepEqual(guarded.manual.sort(), ['repos/api/linked','repos/api/local-notes.md','repos/api/review-report.md','repos/unknown']);
-  assert.ok(!Object.hasOwn(guarded.sources, 'repos/unknown/test-cases.md'));
+  assert.deepEqual(guarded.manual.sort(), ['early-review.md', 'linked', 'local-notes.md', 'repos']);
+  assert.deepEqual(Object.keys(guarded.targets).sort(), ['api', 'books']);
+  assert.ok(!Object.hasOwn(guarded.sources, 'repos/unused/test-cases.md'));
+  assert.equal(f.read(oldFile), 'Old layout\n');
   assert.equal(guarded.cleanupCandidate, false);
   f.git(api, 'remote', 'remove', 'origin');
   assert.notEqual(plan().mergeProof.merged, true);

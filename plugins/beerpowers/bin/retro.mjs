@@ -6,10 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { branchName, discover, git, localSha, mergeEvidence, remoteState, root, safe, taskData, taskProducts } from './lib/git-repositories.mjs';
 import { preflightClass } from './lib/task-brief.mjs';
+import { projectSections } from './lib/task-report.mjs';
 
-const productReports = new Set(['handover.md', 'review-report.md', 'early-review.md', 'test-cases.md',
-  'bug-log.md', 'design-brief.md', 'plan-delta.md', 'opponent-report.md', 'feature-state.json']);
-const known = new Set([...productReports, 'preflight.md', 'git-flow.md', 'checkouts.json']);
+const known = new Set(['handover.md', 'review-report.md', 'early-review.md', 'test-cases.md',
+  'bug-log.md', 'design-brief.md', 'plan-delta.md', 'opponent-report.md', 'feature-state.json',
+  'preflight.md', 'git-flow.md', 'checkouts.json']);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const help = 'Usage: retro.mjs status [TASK ...] [--fetch] [--remote] | plan [TASK ...] [--force] [--metrics EXPORT] | distill TASK < lesson.json';
 function call(script, args) {
@@ -134,30 +135,16 @@ function status(codes, options, repos) {
   };
 }
 
-function facts(code, dir, scope) {
+function facts(code, dir) {
   const sources = {}, manual = [];
   const content = {};
-  const products = new Set(scope.map(repo => repo.name));
-  const entries = path => readdirSync(safe(path), {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name));
-  for (const entry of entries(dir)) {
-    if (entry.name === 'repos' && entry.isDirectory() && products.size > 0) {
-      for (const product of entries(dir + '/repos')) {
-        const prefix = 'repos/' + product.name;
-        if (!product.isDirectory() || !products.has(product.name)) { manual.push(prefix); continue; }
-        for (const report of entries(dir + '/' + prefix)) {
-          const relative = prefix + '/' + report.name;
-          if (!report.isFile() || !productReports.has(report.name) || lstatSync(safe(dir + '/' + relative)).nlink > 1) {
-            manual.push(relative);
-            continue;
-          }
-          content[relative] = read(dir + '/' + relative);
-          sources[relative] = hash(content[relative]);
-        }
-      }
+  const entries = readdirSync(safe(dir), {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const checklist = entry.name === code.split('/').at(-1) + '-qa.html';
+    if (!entry.isFile() || (!known.has(entry.name) && !checklist) || lstatSync(safe(dir + '/' + entry.name)).nlink > 1) {
+      manual.push(entry.name);
       continue;
     }
-    const checklist = entry.name === code.split('/').at(-1) + '-qa.html';
-    if (!entry.isFile() || (!known.has(entry.name) && !checklist)) { manual.push(entry.name); continue; }
     const body = read(dir + '/' + entry.name);
     if (checklist && !body.startsWith('<!doctype html><!-- beerpowers:qa-checklist -->')) {
       manual.push(entry.name);
@@ -173,9 +160,9 @@ function facts(code, dir, scope) {
   const checks = [...(content['test-cases.md'] ?? '').matchAll(/^Full run: (\S+) exit=(\d+)\r?$/gm)];
   const verdicts = [...(content['review-report.md'] ?? '').matchAll(/^(?:\*\*)?(NOT APPROVED|APPROVED)\b[^\r\n]*/gm)];
   const id = hash(JSON.stringify([code, sources]));
-  const handovers = Object.entries(content).filter(([name]) => name.split('/').at(-1) === 'handover.md');
+  const handover = content['handover.md'];
   return {code, present: true, directory: dir, evidenceId: id, sources, manual,
-    taskClass, paused: handovers.length ? handovers.some(([, text]) => /^## Пауза\s*$/m.test(text)) : null,
+    taskClass, paused: handover === undefined ? null : /^## Пауза\s*$/m.test(handover),
     featureGate: feature?.next ?? null,
     fixCycles: Array.isArray(history) ? history.filter(event => event.next === 'fix').length : null,
     lastRun: checks.length ? {head: checks.at(-1)[1], exit: Number(checks.at(-1)[2])} : null,
@@ -187,7 +174,7 @@ function currentFacts(code, products) {
   const {dir, saved, rows} = data;
   if (!existsSync(safe(dir))) return {code, present: false};
   const scope = products.length === 1 && !saved.repos && !rows.size ? products : taskProducts(products, code, data);
-  const evidence = facts(code, dir, scope);
+  const evidence = facts(code, dir);
   const targets = {};
   for (const repo of scope) {
     let branch = rows.get(repo.name)?.base ?? saved.repos?.find(row => row.name === repo.name)?.base ?? null;
@@ -260,13 +247,14 @@ function distill(code, products) {
   const records = request.lessons.map(lesson => {
     const trigger = textField(lesson, 'trigger'), action = textField(lesson, 'action');
     const source = textField(lesson, 'source'), line = lesson.line;
-    if (!Object.hasOwn(evidence.sources, source) || !Number.isSafeInteger(line) || line < 1 ||
-        !read(evidence.directory + '/' + source).split(/\r?\n/)[line - 1]?.trim()) throw Error('Invalid task evidence line');
+    if (!Object.hasOwn(evidence.sources, source) || !Number.isSafeInteger(line) || line < 1) throw Error('Invalid task evidence line');
     const sourceText = read(evidence.directory + '/' + source);
-    if (source.startsWith('repos/') && source.split('/')[1] !== lesson.verification?.repo) {
-      throw Error('Task report and verification refer to different products');
+    if (!sourceText.split(/\r?\n/)[line - 1]?.trim()) throw Error('Invalid task evidence line');
+    const section = source.endsWith('.md') && projectSections(Buffer.from(sourceText)).findLast(part => part.headingLine <= line);
+    if (section && section.repo !== lesson.verification?.repo) {
+      throw Error('Task report and verification refer to different projects');
     }
-    const renderProof = verification(lesson, evidence, request.date, sourceText);
+    const renderProof = verification(lesson, evidence, request.date, section ? section.bytes.toString('utf8') : sourceText);
     const proof = renderProof(request.date);
     const markerFor = day => '<!-- beerpowers:lesson ' + hash(JSON.stringify([trigger, action, renderProof(day)])) + ' -->';
     const marker = markerFor('');

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { authorModel, draftStyle, modelSignature } from './lib/model-signature.mjs';
 import { discover, taskProducts } from './lib/git-repositories.mjs';
 import { preflightClass } from './lib/task-brief.mjs';
+import { projectSections, projectReport } from './lib/task-report.mjs';
 
 import { showHelp } from './lib/cli-help.mjs';
 
@@ -68,9 +69,13 @@ export function checkout(task, repo) {
 }
 
 export function reportLines(file) {
+  return proseLines(read(file));
+}
+
+function proseLines(bytes) {
   const lines = [];
   let fence;
-  for (const line of read(file).toString().split(/\r?\n/)) {
+  for (const line of bytes.toString().split(/\r?\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence) {
       if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined;
@@ -87,13 +92,12 @@ export function reviewed(task, repo, head, targetSha, cwd) {
   check(selected.some(r => r.name === repo), 'Product missing from task checkouts');
   const multi = selected.length > 1;
   const feature = preflightClass(brief.toString()) === 'feature';
-  const productFolder = taskFolder + 'repos/' + repo + '/';
-  const hasScopedReports = ['test-cases.md','review-report.md','feature-state.json'].some(name =>
-    fs.existsSync(localPath(productFolder + name)));
-  const folder = multi && (feature || hasScopedReports) ? productFolder : taskFolder;
-  const requireRepoLabel = multi && folder === taskFolder;
-  if (feature || fs.existsSync(localPath(folder + 'feature-state.json'))) {
-    const state = json(read(folder + 'feature-state.json'));
+  let grouped = false;
+  if (feature || fs.existsSync(localPath(taskFolder + 'feature-state.json'))) {
+    const document = json(read(taskFolder + 'feature-state.json'));
+    grouped = document.format === 'beerpowers-feature-projects-1';
+    const state = grouped ? document.projects?.[repo] : document;
+    check(state && (!multi || grouped), 'Missing feature state for project ' + repo);
     const widthLine = /^UI widths \[[A-Za-z0-9_.,-]+\]: (?:approved|declined|revoked) [^\r\n]+\r?\n/gm;
     const briefText = brief.toString('latin1');
     const widthDecisions = (briefText.match(widthLine) ?? []).join('');
@@ -109,13 +113,21 @@ export function reviewed(task, repo, head, targetSha, cwd) {
     if (state.requires_opponent === 'yes' || state.money === 'yes') required.push('opponent-report.md');
     check(required.every(name => state.reports?.[name]), 'Missing feature gate evidence');
     for (const [name, digest] of Object.entries(state.reports)) {
-      check(/^(design-brief|early-review|test-cases|opponent-report|review-report)\.md$/.test(name)
-        && hash(read(folder + name)) === digest, 'Feature report changed');
+      check(/^(design-brief|early-review|test-cases|opponent-report|review-report)\.md$/.test(name), 'Unknown feature report');
+      const bytes = read(taskFolder + name);
+      check(hash(grouped ? projectReport(bytes, repo) : bytes) === digest, 'Feature report changed');
     }
   }
   // Both the pilot verdict and the current single-line verdict carry the reviewed SHA.
   // Multi-repo reports may qualify a decision with the checkout name.
-  const decisions = reportLines(folder + 'review-report.md');
+  function evidence(name) {
+    const bytes = read(taskFolder + name);
+    if (grouped || (multi && projectSections(bytes).length)) {
+      return {lines:proseLines(projectReport(bytes, repo)), requireLabel:false};
+    }
+    return {lines:proseLines(bytes), requireLabel:multi};
+  }
+  const {lines:decisions, requireLabel:labelReview} = evidence('review-report.md');
   const actor = decisions.findLast(line => /^Review by: (?:team-lead|reviewer) [0-9a-f]+$/.test(line));
   if (actor?.startsWith('Review by: team-lead ')) {
     const files = git(cwd, ['diff', '--no-renames', '--name-only', '-z', targetSha, head, '--']).split('\0').filter(Boolean);
@@ -123,16 +135,16 @@ export function reviewed(task, repo, head, targetSha, cwd) {
       reportLines(taskFolder + 'preflight.md').some(line => line.startsWith(`Economy local review: ${head} — `)),
       'Local economy review requires a scoped decision and one changed file at HEAD');
   }
-  const runs = reportLines(folder + 'test-cases.md');
+  const {lines:runs, requireLabel:labelRun} = evidence('test-cases.md');
   let approval;
   let tested;
   for (const line of decisions.filter(line => /^(?:\*\*)?(?:NOT APPROVED|APPROVED)\b/.test(line))) {
     const m = line.match(/^(?:\*\*)?(NOT APPROVED|APPROVED)(?:\*\*)?\s+(?:(?:для source SHA|at)\s+)?(?:([A-Za-z0-9_.-]+)\s+)?`?([0-9a-f]{40,64})`?\s*$/);
-    if (!m || !m[2] || m[2] === repo) approval = m?.[1] === 'APPROVED' && m[3] === head && (!requireRepoLabel || m[2] === repo);
+    if (!m || !m[2] || m[2] === repo) approval = m?.[1] === 'APPROVED' && m[3] === head && (!labelReview || m[2] === repo);
   }
   for (const line of runs.filter(line => /^Full (?:run:|suite at)\s/.test(line))) {
     const m = line.match(/^Full (?:run: |suite at )(?:(\S+) )?([0-9a-f]{40,64})(?: exit=|, exit )(\d+)$/);
-    if (!m || !m[1] || m[1] === repo) tested = m?.[2] === head && m[3] === '0' && (!requireRepoLabel || m[1] === repo);
+    if (!m || !m[1] || m[1] === repo) tested = m?.[2] === head && m[3] === '0' && (!labelRun || m[1] === repo);
   }
   check(approval, 'Latest final review must approve this checkout SHA');
   check(tested, 'Latest full run must pass at this checkout SHA');

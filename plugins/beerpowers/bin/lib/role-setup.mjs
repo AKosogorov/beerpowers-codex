@@ -209,7 +209,7 @@ export function planRoles(input) {
       }
     }
     if (!record && before === null && result !== null) {
-      // В Claude файл без paths действует во всех продуктах этого внешнего workspace.
+      // В Claude файл без paths действует во всех проектах этого внешнего workspace.
       const defaults = products.map(repo => 'projects/' + repo);
       if (!hasHeader(result)) result = ['---', 'paths: ' + JSON.stringify(defaults), '---', ''].join(nl(result)) + result;
       else if (!('paths' in parseFrontmatter(result, path).fields)) result = setFrontmatterField(result, 'paths', defaults, path);

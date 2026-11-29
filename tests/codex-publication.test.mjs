@@ -340,19 +340,22 @@ test('multi-product feature binds the shared brief to the selected product repor
   f.git(otherRepo,'commit','-am','storefront implementation');
   const otherHead = f.git(otherRepo,'rev-parse','HEAD');
   assert.notEqual(f.head,otherHead);
-  const feature = '**Класс:** feature, два продукта.\n';
+  const feature = '**Класс:** feature, два проекта.\n';
   f.put('preflight.md',feature);
-  const selectedFolder = 'repos/' + repo + '/';
+  const reports = {};
+  const document = {format:'beerpowers-feature-projects-1', projects:{}};
   for (const [name,head] of [[repo,f.head],[other,otherHead]]) {
-    const prefix = 'repos/' + name + '/';
-    fs.mkdirSync(path.join(f.root,'memory/tasks',task,prefix),{recursive:true});
     const docs = {'test-cases.md':`Full run: ${head} exit=0\n`,'review-report.md':`APPROVED ${head}\n`,
-      'early-review.md':'early pass in '+name,'design-brief.md':'design for '+name};
-    for (const [file,content] of Object.entries(docs)) f.put(prefix + file,content);
+      'early-review.md':'early pass in '+name+'\n','design-brief.md':'design for '+name+'\n'};
+    for (const [file,content] of Object.entries(docs)) {
+      reports[file] = (reports[file] ?? '') + '## Проект ' + name + '\n' + content;
+    }
     const state = {format:'beerpowers-feature-1',next:'done',head,base:f.base,brief:hash(feature),requires_opponent:'no',
       history:[{event:'final-approve',head,next:'done'}],reports:Object.fromEntries(Object.entries(docs).map(([file,s])=>[file,hash(s)]))};
-    f.put(prefix + 'feature-state.json',JSON.stringify(state));
+    document.projects[name] = state;
   }
+  for (const [file,content] of Object.entries(reports)) f.put(file, content);
+  f.put('feature-state.json', JSON.stringify(document));
   const ok = f.run('gitlab',{draft:true});
   assert.equal(ok.status,0,ok.stderr);
   assert.notEqual(qa(f).status,0);
@@ -361,16 +364,17 @@ test('multi-product feature binds the shared brief to the selected product repor
   const page = fs.readFileSync(path.join(f.root,JSON.parse(combined.stdout).file),'utf8');
   assert.ok(page.includes(f.head) && page.includes(otherHead));
   assert.equal(JSON.parse(ok.stdout).sourceSha,f.head);
-  const state = JSON.parse(fs.readFileSync(path.join(f.root,'memory/tasks',task,selectedFolder,'feature-state.json'),'utf8'));
+  const state = document.projects[repo];
   const wrongApproval = `APPROVED ${otherHead}\n`;
-  f.put(selectedFolder + 'review-report.md',wrongApproval);
+  f.put('review-report.md', reports['review-report.md'].replace(f.head, otherHead));
   state.reports['review-report.md'] = hash(wrongApproval);
-  f.put(selectedFolder + 'feature-state.json',JSON.stringify(state));
+  f.put('feature-state.json',JSON.stringify(document));
   const rejected = f.run('gitlab',{draft:true});
   assert.notEqual(qa(f,{[repo]:f.head,[other]:otherHead}).status,0);
   assert.notEqual(rejected.status,0);
   assert.match(rejected.stderr,/final review/i);
-  f.put(selectedFolder + 'feature-state.json',JSON.stringify({...state,head:otherHead}));
+  state.head = otherHead;
+  f.put('feature-state.json',JSON.stringify(document));
   assert.match(f.run('gitlab').stderr,/stale/i);
 });
 

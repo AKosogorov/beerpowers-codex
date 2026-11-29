@@ -43,4 +43,4 @@ if ([version]$Matches[1] -lt [version]'24.22.3') { Write-Warning 'This Node vers
 
 Для [расширенного отчёта doctor](../bin/doctor.mjs), [ретроспективы](../commands/retro.md), [parallel-tests](parallel-tests.md "beerpowers:reference/parallel-tests.md") и [mutants](mutants.md "beerpowers:reference/mutants.md") используй проверенный Node. Retro вызывает token-audit и Git-адаптер через тот же интерпретатор. QA запускает проектный раннер и сохраняет результаты в workspace. Базовый вывод Perl doctor подтверждает выполненные им проверки.
 
-Для `workspace.pl task-start` в той же оболочке установи `$env:BEERPOWERS_NODE = $node`. [Обработчик](../bin/task-integrations.pl) передаёт чтение постановки одному Node-адаптеру для любого числа продуктов.
+Для `workspace.pl task-start` в той же оболочке установи `$env:BEERPOWERS_NODE = $node`. [Обработчик](../bin/task-integrations.pl) передаёт чтение постановки одному Node-адаптеру для любого числа проектов.
