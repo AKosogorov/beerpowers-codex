@@ -3,12 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync,
   realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { markupLines, blocks } from './lib/markdown-engine.mjs';
 import { refreshRole } from './lib/role-setup.mjs';
+import { parseFrontmatter } from './lib/role-metadata.mjs';
 import { readdirSync } from 'node:fs';
 import { workspacePath } from './lib/ui-workspace.mjs';
 import { setupAdditions, workspaceCheck } from './lib/update-setup.mjs';
@@ -27,14 +28,6 @@ const rules = [
   ['.codex/team-lead.md', 'team-lead', 'codex-lead'],
   ['memory/MEMORY.md', 'memory-index', 'codex-memory'],
 ];
-// Accept only exact published engine blocks when no previous package is available.
-const publishedBlocks = {
-  'codex-team': ['40baef3528485aa5e825f2ca020bb0f7b12f18c5ef3026c12227e59ca0d3d35b'],
-  'codex-lead': ['451aed984556a4374844fb36ad00407a08bbe86ea606a583501c80610d58bf09'],
-  'codex-memory': ['ae32770c5daec0a7978a84c5812945ad23b8a666bda116d30825436c9867664e',
-    '3a28f0840ab33d0ecff9afadff19eddc20ad36c1bb1b84396328e645ccfe3714'],
-  entry: ['18d8e222f7982cae3aab4545c356415fe200d05fcb6dcafe7dbbd605a4626307'],
-};
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const normalize = text => text.replaceAll('\r\n', '\n');
 const validVersion = value => typeof value === 'string' && /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(value);
@@ -106,14 +99,14 @@ function migrateText(text, path, file, name, from, to, previous) {
     after += (after.endsWith('\n') ? newline : newline + newline) + addition + newline;
     actions.push('add ' + name);
   } else if (normalize(current.text) !== canonical) {
-    const prior = template(previous, file, name);
-    if (normalize(current.text) !== prior && !publishedBlocks[name].includes(sha(normalize(current.text)))) {
+    const prior = template(previous, file, name) ?? documentedPrevious(path, name, from, to);
+    if (normalize(current.text) !== prior) {
       throw Error('Conflict ' + path + ' [' + name + ']\nWorkspace:\n' + current.text + '\nPackage:\n' + canonical);
     }
     after = after.slice(0, current.start) + addition + after.slice(current.end);
     actions.push('replace ' + name);
   }
-  if (name === 'codex-memory' && current) {
+  if (name === 'codex-memory' && current && compareVersion(from, '0.11.0') < 0) {
     const oldJournal = /^(- \[Журнал уроков\]\(retro-log\.md\) — приёмы, которые стоит повторять; раздел «Прецеденты правил» — даты и задачи, на которых написаны правила charter и )\x60team-lead\.md\x60$/;
     const journals = [...markupLines(after)].filter(({content}) => oldJournal.test(content));
     if (journals.length === 1) {
@@ -154,6 +147,21 @@ function migrateText(text, path, file, name, from, to, previous) {
   return {after, actions, beforeStamp};
 }
 
+// Реестр может привести исходный текст блока прямо в записи перехода. Берём
+// ближайший применимый переход, для которого указан этот файл и блок.
+function documentedPrevious(path, name, from, to) {
+  const registry = normalize(read(workspacePath(pkg, 'reference/migrations.md')));
+  const sections = registry.split(/^## (\d+\.\d+\.\d+)[ \t]*\n/gm);
+  for (let i = sections.length - 2; i > 0; i -= 2) {
+    if (compareVersion(sections[i], from) <= 0 || compareVersion(sections[i], to) > 0) continue;
+    for (const [, file, text] of sections[i+1].matchAll(/^```markdown previous=(\S+)\n([\s\S]*?)^```[ \t]*$/gm)) {
+      if (file !== path) continue;
+      const block = blocks(text, path).get(name);
+      if (block) return block.text;
+    }
+  }
+  return null;
+}
 
 function plan(previous) {
   const to = manifest(pkg).version;
@@ -164,11 +172,16 @@ function plan(previous) {
   if (!validVersion(from) || (!legacy && config.schemaVersion !== 1) || compareVersion(from, '0.2.0') < 0) {
     throw Error('Unsupported workspace version or schema: ' + from);
   }
+  if (!previous && basename(resolve(pkg)) === to && compareVersion(from, to) < 0) {
+    const cached = workspacePath(dirname(resolve(pkg)), from);
+    if (lstatSync(cached, {throwIfNoEntry:false})?.isDirectory()) previous = cached;
+  }
   if (previous) {
     const priorVersion = manifest(previous).version;
     if (from === to && compareVersion(priorVersion, to) < 0) previous = null;
     else if (priorVersion !== from) throw Error('Previous package must match ' + from);
   }
+  if (from === to) previous = pkg;
   const projected = new Map();
   function document(path) {
     if (projected.has(path)) return projected.get(path);
@@ -204,8 +217,9 @@ function plan(previous) {
     if (file === 'team-charter' || file === 'team-lead') {
       const resource = 'templates/charter/' + file + '.md';
       const prior = previous && workspacePath(previous, resource);
-      const refreshed = refreshCharter({file, text:doc.after, ui:config.ui === true, version:from,
-        template:normalize(read(workspacePath(pkg,resource))), prior:prior && lstatSync(prior,{throwIfNoEntry:false}) ? read(prior) : null});
+      const priorText = prior && lstatSync(prior, {throwIfNoEntry:false}) ? read(prior) : template(previous, file, name);
+      const refreshed = refreshCharter({file, text:doc.after, ui:config.ui === true, version:from, skipBlock:name,
+        template:normalize(read(workspacePath(pkg,resource))), prior:priorText});
       if (refreshed !== doc.after) doc.actions.push('restore ' + file + ' engine sections');
       doc.after = refreshed;
     }
@@ -215,10 +229,20 @@ function plan(previous) {
     if (name === 'codex-team') doc.beforeStamp = edit.beforeStamp;
   }
   if (!downgrade) {
-    for (const name of readdirSync(workspacePath(pkg,'templates/roles')).filter(file => file.endsWith('-agent.md')).sort()) {
-      const doc = document('.codex/agents/' + name);
-      if (doc.after === null) continue;
-      const source = 'templates/roles/' + name;
+    const templates = new Set(readdirSync(workspacePath(pkg,'templates/roles')).filter(file => file.endsWith('-agent.md')));
+    const dir = workspacePath(root, '.codex/agents');
+    const paths = new Set([...projected.keys()].filter(path => /^\.codex\/agents\/[^/]+\.md$/.test(path)));
+    if (lstatSync(dir, {throwIfNoEntry:false})?.isDirectory()) {
+      for (const file of readdirSync(dir, {withFileTypes:true})) {
+        if (file.isFile() && file.name.endsWith('.md')) paths.add('.codex/agents/' + file.name);
+      }
+    }
+    for (const path of [...paths].sort()) {
+      const doc = document(path);
+      if (!/^\uFEFF?---[ \t]*\r?\n/.test(doc.after)) continue;
+      const {name} = parseFrontmatter(doc.after, path).fields;
+      if (typeof name !== 'string' || !templates.has(name + '.md')) continue;
+      const source = 'templates/roles/' + name + '.md';
       const prior = previous && workspacePath(previous, source);
       const refreshed = refreshRole(doc.after, read(workspacePath(pkg, source)),
         prior && lstatSync(prior,{throwIfNoEntry:false}) ? read(prior) : null, config.ui === true, doc.path);

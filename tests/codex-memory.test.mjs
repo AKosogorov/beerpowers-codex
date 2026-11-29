@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createFormServer } from './fixtures/ui-qa/server.mjs';
-import { blocks, engineBody } from '../plugins/beerpowers/bin/lib/markdown-engine.mjs';
+import { blocks } from '../plugins/beerpowers/bin/lib/markdown-engine.mjs';
 import { refreshMemory } from '../plugins/beerpowers/bin/lib/memory-engine.mjs';
 
 const pkg = fileURLToPath(new URL('../plugins/beerpowers/', import.meta.url));
@@ -83,22 +83,38 @@ test('rendered Codex memory contains the required templates and resolves project
   assert.match(evidence, /facts=1 references=1/);
 });
 
-test('lost safety ownership is diagnosed and repaired around exact bodies without absorbing adjacent project text', () => {
+test('memory refresh updates only marked text from the previous template', () => {
   const path = 'memory/project/safety-rules.md', doc = read(join(template, 'project/safety-rules.md'));
   const [never, confirm] = blocks(doc, path).values();
   const gap = '\r\n\r\nРучной абзац между запретами.  \r\n\r\n';
   const lines = text => text.replaceAll('\n', '\r\n');
-  const raw = lines(engineBody(never)) + gap + lines(engineBody(confirm)) + gap;
-  assert.throws(() => refreshMemory(raw, doc, path, null, true), /Утрачены границы/);
-  const fixed = lines(never.text) + gap + lines(confirm.text) + gap;
-  assert.equal(refreshMemory(raw, doc, path), fixed);
-  const example = '~~~~markdown\r\n' + lines(engineBody(never)) + '\r\n~~~\r\n<!-- /beerpowers:engine -->\r\n~~~~\r\n';
-  assert.equal(refreshMemory(example + raw, doc, path), example + fixed);
-  assert.equal(refreshMemory(fixed, doc, path), fixed);
+  const prose = lines(never.text.split('\n').slice(1, -1).join('\n')) + gap;
+  const example = '~~~~markdown\r\n' + lines(never.text) + '\r\n~~~\r\n<!-- /beerpowers:engine -->\r\n~~~~\r\n';
+  const unmarked = prose + example + prose;
+  const marked = lines(never.text) + gap + lines(confirm.text) + gap;
   const changed = doc.replace('Для проверок используй', 'Для тестов используй');
-  assert.equal(refreshMemory(fixed, changed, path, doc), fixed.replace('Для проверок используй', 'Для тестов используй'));
-  assert.throws(() => refreshMemory(fixed.replace('<!-- /beerpowers:engine -->', ''), doc, path), /Ambiguous engine marker/);
-  assert.throws(() => refreshMemory(raw + lines(engineBody(never)), doc, path), /Неоднозначные границы/);
+  assert.equal(refreshMemory(unmarked, changed, path, doc), unmarked);
+  assert.equal(refreshMemory(unmarked + marked, changed, path, doc),
+    unmarked + marked.replace('Для проверок используй', 'Для тестов используй'));
+  assert.equal(refreshMemory(marked, doc, path), marked);
+  assert.throws(() => refreshMemory(marked, changed, path), /Conflict.*\[never-generic\][\s\S]*В проекте:[\s\S]*В шаблоне:/);
+  assert.throws(() => refreshMemory(marked.replace('Для проверок', 'Для примера'), changed, path, doc), /Conflict.*never-generic/);
+  assert.throws(() => refreshMemory(marked.replace('<!-- \/beerpowers:engine -->', ''), doc, path), /Ambiguous engine marker/);
+  assert.throws(() => refreshMemory(lines(never.text), doc, path), /Conflict.*confirm-generic/);
+  assert.throws(() => refreshMemory(marked, doc.replace(confirm.text, ''), path, doc), /Conflict.*confirm-generic/);
+});
+
+test('memory index inserts the documented intro before codex-memory and preserves adjacent owner rows', () => {
+  const path = 'memory/MEMORY.md', doc = read(join(template, 'MEMORY.md'));
+  const [intro, codex, layout] = blocks(doc, path).values();
+  const header = '\uFEFF# Память\r\n\r\n';
+  const legacy = header + codex.text.replaceAll('\n', '\r\n');
+  const customRows = '\r\n| Свой маркер | Свой владелец |\r\n';
+  const index = legacy + '\r\n\r\n' + layout.text.replaceAll('\n', '\r\n') + customRows;
+  assert.equal(refreshMemory(legacy, doc, path), legacy);
+  const merged = index.replace(header, header + intro.text.replaceAll('\n', '\r\n') + '\r\n\r\n');
+  assert.equal(refreshMemory(index, doc, path), merged);
+  assert.equal(refreshMemory(merged, doc, path), merged);
 });
 
 test('selective rendering writes nothing in the existing project or shared index', t => {
