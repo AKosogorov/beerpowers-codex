@@ -78,6 +78,7 @@ sub stage_six_setup {
         binmode $input;
         print {$input} $json->encode({detected => \%detected,
             roles => \@role_names, track => $track, inputs => \%inputs, ui => $ui,
+            updating => $machine_plan ? JSON::PP::true : JSON::PP::false,
             preview => $interactive_plan ? JSON::PP::true : JSON::PP::false, project => decode('UTF-8', $project_label)});
         close $input or die "$arg: $!\n";
         my $node = $ENV{BEERPOWERS_NODE} || 'node';

@@ -1,12 +1,11 @@
 // Планирует перенос исходного Markdown, не разбивая бриф на заголовки и абзацы.
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { workspacePath } from './ui-workspace.mjs';
 import { readCharter } from './role-context.mjs';
-import { blocks, knownBlock, markupLines, restoreBoundaries } from './markdown-engine.mjs';
+import { assertBlockVersion, assertNoRemovedBlocks, blocks, markupLines } from './markdown-engine.mjs';
 import { isClaudeModel, parseFrontmatter, roleFilename, roleMetadata, setFrontmatterField } from './role-metadata.mjs';
 
 const templates = fileURLToPath(new URL('../../templates/', import.meta.url));
@@ -26,7 +25,6 @@ const hasHeader = text => /^\uFEFF?---[ \t]*\r?\n/.test(text);
 const normalize = text => text.replaceAll('\r\n', '\n');
 const nl = text => text?.includes('\r\n') ? '\r\n' : '\n';
 const object = x => x && typeof x === 'object' && !Array.isArray(x);
-const digest = text => createHash('sha256').update(normalize(text)).digest('hex');
 const strings = list => Array.isArray(list) && list.every(v => typeof v === 'string' && v.trim()) && new Set(list).size === list.length;
 const validSkill = skill => /^[a-z][\w-]*(?::[a-z][\w-]*)?$/.test(skill);
 const roleId = role => ({db:'database', front:'frontend', testing:'tester'})[role] ?? role;
@@ -85,6 +83,16 @@ function conditionalBlocks(body, file, ui) {
 const archiveMemoryGuidance = 'Сюда — только `feedback_*.md`: поправки человека к работе роли. Знание о проекте — в `memory/` ' +
   'по таблице «Куда класть находку» `memory/MEMORY.md`; правило — charter, «Память роли — только обратная связь человека».';
 
+// Полный шаблон индекса 0.10.0 до миграции памяти в 0.12.0.
+const previousMemoryIndex = [
+  '# Память роли',
+  'Открой этот индекс при каждом назначении роли. Прочитай перечисленные здесь поправки, относящиеся к текущему заданию. Каталог принадлежит роли, в которой получена обратная связь.',
+  'Сохраняй только явную обратную связь человека о работе этой роли. Каждая поправка — отдельный `feedback_<тема>.md` рядом с индексом. Укажи дату, точную цитату или ссылку на неё, контекст применения и ожидаемое поведение. Добавь в индекс ссылку и краткий повод прочитать её. При уточнении сохрани историю смысла и обнови указатель. Вывод самого агента не является обратной связью человека.',
+  'Проектные правила, факты о коде и результаты проверок размещаются по индексу `memory/MEMORY.md`. Состояние задачи, SHA, временные заметки и передача между фазами принадлежат папке задачи.',
+  '## Поправки',
+  'Добавляй ссылки при появлении обратной связи.',
+].join('\n\n') + '\n';
+
 function migrateMemoryIndex(archive, canonical, agentName) {
   if (archive === null) return canonical;
   const text = archive.replace(/^\uFEFF/, '');
@@ -106,7 +114,7 @@ function migrateMemoryIndex(archive, canonical, agentName) {
 
 // Два независимых якоря для вставки нового блока: следующий реальный заголовок или
 // следующий именованный блок. Заголовки из примеров ADR/PRD за якоря не принимаются.
-export function refreshRole(text, canonical, previous, ui, file) {
+export function refreshRole(text, canonical, previous, ui, file, {setup = false} = {}) {
   const header = hasHeader(text) ? parseFrontmatter(text, file).header : '';
   text = text.slice(header.length);
   const templateBody = doc => doc.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '');
@@ -114,9 +122,9 @@ export function refreshRole(text, canonical, previous, ui, file) {
   if (previous) previous = templateBody(previous);
   const expected = blocks(normalize(canonical), file);
   const prior = previous ? blocks(normalize(previous), file) : null;
-  text = restoreBoundaries(text, file, expected, prior);
   const current = blocks(text, file);
-  if (!current.size) return header + text; // Полностью авторский бриф.
+  assertNoRemovedBlocks(file, current, expected, prior);
+  if (![...current.keys()].some(name => expected.has(name))) return header + text; // Полностью авторский бриф.
   const headings = (doc, markers) => [...markupLines(doc)].filter(row => /^#{1,6}\s+/.test(row.content) &&
     ![...markers.values()].some(marker => marker.start <= row.start && row.end <= marker.end));
   const anchors = [...expected.values(), ...headings(normalize(canonical), expected)].sort((a,b) => a.start - b.start);
@@ -125,7 +133,11 @@ export function refreshRole(text, canonical, previous, ui, file) {
     const live = blocks(text, file), found = live.get(name);
     const enabled = block.condition !== 'ui:true' || ui;
     if (!found) {
-      if (!enabled || (prior?.has(name) && !block.condition) || (!prior && !block.condition)) continue;
+      if (!enabled) continue;
+      if (!block.condition) {
+        if (setup) continue;
+        throw Error('Conflict ' + file + ' [' + name + ']: укажите место для отсутствующего блока; в реестре нет применимой миграции.');
+      }
       const headingsInBody = headings(text, live);
       const following = anchors.slice(anchors.indexOf(block) + 1).map(anchor =>
         anchor.name ? live.get(anchor.name) : headingsInBody.find(h => h.content === anchor.content)).find(Boolean);
@@ -134,12 +146,10 @@ export function refreshRole(text, canonical, previous, ui, file) {
       text = text.slice(0,position) + prefix + block.text.replaceAll('\n', eol) + eol + eol + text.slice(position);
       continue;
     }
-    const old = normalize(found.text), priorText = prior?.get(name)?.text;
+    const old = normalize(found.text);
     if (enabled && old === block.text) continue;
-    if (old !== block.text && adaptBrief(old) !== block.text && old !== priorText && !knownBlock(file, found, block)) {
-      if (priorText && priorText !== block.text) throw Error('Conflict ' + file + ' [' + name + ']');
-      continue; // Без известной предыдущей редакции проектная запись сохраняется.
-    }
+    if (setup && old !== block.text && adaptBrief(old) !== block.text) continue;
+    if (!setup) assertBlockVersion(file, found, block, prior?.get(name));
     text = text.slice(0, found.start) + (enabled ? block.text.replaceAll('\n',eol) : '') + text.slice(found.end);
   }
   return header + text;
@@ -259,7 +269,7 @@ export function planRoles(input) {
       if (!Object.hasOwn(existingFields, key)) result = setFrontmatterField(result, key, parsed.fields[key] ?? defaults[key], path);
     }
     if (isClaudeModel(parseFrontmatter(result, path).fields.model)) result = setFrontmatterField(result, 'model', defaults.model, path);
-    result = refreshRole(result, raw, null, ui, file);
+    if (!input.updating || before === null) result = refreshRole(result, raw, null, ui, file, {setup:true});
     result = applySkills(result, role, Boolean(base && hasHeader(base)) || Boolean(archive));
     const fields = roleMetadata(result, role, path);
     change(path, before, result);
@@ -271,7 +281,7 @@ export function planRoles(input) {
     const oldGenerated = index && index === oldIndex && index.trimStart().replace(/\s+/g,' ').startsWith(
       '# Память роли ' + file.slice(0,-3) + ' ' + archiveMemoryGuidance);
     if (index === null || oldGenerated || normalize(index) === normalize(memoryTemplate) ||
-        digest(index) === '730b34876ac4cbcbc3cc5de1fb33b4941aeb599988a5422cb098d90692896a28') {
+        normalize(index) === previousMemoryIndex) {
       const canonical = memoryTemplate.replace(/\r?\n/g, nl(index));
       change(indexPath, index, migrateMemoryIndex(oldIndex, canonical, file.slice(0,-3)));
     }

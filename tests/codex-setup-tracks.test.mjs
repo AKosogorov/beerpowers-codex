@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { readCharter } from '../plugins/beerpowers/bin/lib/role-context.mjs';
-import { blocks, engineBody } from '../plugins/beerpowers/bin/lib/markdown-engine.mjs';
+import { blocks } from '../plugins/beerpowers/bin/lib/markdown-engine.mjs';
 import { parseFrontmatter } from '../plugins/beerpowers/bin/lib/role-metadata.mjs';
 import { refreshRole } from '../plugins/beerpowers/bin/lib/role-setup.mjs';
 import { fileURLToPath } from 'node:url';
@@ -783,20 +783,20 @@ test('economy leaves unknown, long and gated phases separate and protects indepe
   }
 });
 
-test('doctor diagnoses stripped safety boundaries and repeated setup restores only the owned text', t => {
+test('doctor validates marker syntax and setup leaves an unmarked safety document project-owned', t => {
   const f = fixture(t), path = 'memory/project/safety-rules.md';
   f.setup('apply');
-  const doc = f.read(path).replaceAll('\r\n', '\n'), known = blocks(doc, path);
-  const never = known.get('never-generic'), confirm = known.get('confirm-generic');
-  const expected = doc.replace(never.text, never.text + '\n\nРучной абзац команды между блоками.  ');
-  f.put(path, expected.replace(never.text, engineBody(never)).replace(confirm.text, engineBody(confirm)));
-  assert.throws(() => f.setup('doctor'), /Утрачены границы/);
-  assert.match(f.setup('plan'), /UPDATE memory\/project\/safety-rules.md/);
-  f.setup('apply');
-  assert.equal(f.read(path), expected);
+  const doc = f.read(path);
+  f.put(path, doc.replace('<!-- /beerpowers:engine -->', ''));
+  assert.throws(() => f.setup('doctor'), /Ambiguous engine marker/);
+  const unmarked = doc.replace(/^<!-- beerpowers:engine [\w-]+ -->\r?\n/gm, '')
+    .replace(/^<!-- \/beerpowers:engine -->/gm, 'Ручной абзац команды.  ');
+  f.put(path, unmarked);
   f.setup('doctor');
+  assert.match(f.setup('plan'), /No changes\./);
   assert.match(f.setup('apply'), /No changes\./);
   assert.deepEqual(f.update().changes, []);
+  assert.equal(f.read(path), unmarked);
 });
 
 for (const track of [undefined, 'pm', 'both']) {

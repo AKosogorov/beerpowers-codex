@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { blocks } from '../plugins/beerpowers/bin/lib/markdown-engine.mjs';
 
 const packageRoot = fileURLToPath(new URL('../plugins/beerpowers/', import.meta.url));
 const cli = join(packageRoot, 'bin', 'update.mjs');
@@ -188,7 +189,6 @@ test('examples of engine markers and charter stamps inside fences stay byte-iden
 
 test('update fixes the journal pointer in prose and preserves its fenced example', t => {
   const ws = fixture(t);
-  ws.apply(ws.plan().planId);
   const index = 'memory/MEMORY.md';
   const canonical = readFileSync(join(packageRoot, 'templates/memory/MEMORY.md'), 'utf8')
     .match(/<!-- beerpowers:engine codex-memory -->[\s\S]*?<!-- \/beerpowers:engine -->/)[0].replace(/\r?\n/g, '\r\n');
@@ -197,14 +197,17 @@ test('update fixes the journal pointer in prose and preserves its fenced example
   const previousBlock = canonical.replace('`beerpowers:reference`','`reference/`');
   assert.notEqual(previousBlock, canonical);
   ws.put(index, example + '\r\n' + journal + '\r\n\r\n' + previousBlock + '\r\n');
-  ws.apply(ws.plan().planId);
+  assert.match(ws.run('plan').stderr, /Conflict.*codex-memory/);
+  const previous = previousPackage(t);
+  writeFileSync(join(previous, 'templates/engine/memory-index.md'), previousBlock);
+  const args = ['--previous', previous];
+  ws.apply(ws.plan(...args).planId, ...args);
   assert.equal(ws.read(index), example + '\r\n' + journal.replace('team-lead.md', '.codex/team-lead.md') + '\r\n\r\n' + canonical + '\r\n');
   assert.deepEqual(ws.plan().changes, []);
 });
 
 test('update changes the generated debt commands while preserving quoted historical commands', t => {
   const ws = fixture(t);
-  ws.apply(ws.plan().planId);
   const index = 'memory/MEMORY.md';
   const active = readFileSync(join(packageRoot, 'templates/memory/MEMORY.md'), 'utf8')
     .replace(/^{{OWNERS_EXTRA}}\r?\n?/m, '').replaceAll('\r\n', '\n');
@@ -213,7 +216,11 @@ test('update changes the generated debt commands while preserving quoted histori
   const historic = '~~~markdown\n' + active.split('\n').find(line => line.includes(currentCall))
     .replace(currentCall, oldCall) + '\n~~~\n\nРучная запись о старом прогоне: ' + oldCall + '.\n';
   ws.put(index, (active.replaceAll(currentCall, oldCall) + '\n' + historic).replaceAll('\n', '\r\n'));
-  ws.apply(ws.plan().planId);
+  const previous = previousPackage(t);
+  mkdirSync(join(previous, 'templates/memory'), {recursive:true});
+  writeFileSync(join(previous, 'templates/memory/MEMORY.md'), active.replaceAll(currentCall, oldCall));
+  const args = ['--previous', previous];
+  ws.apply(ws.plan(...args).planId, ...args);
   assert.equal(ws.read(index), (active + '\n' + historic).replaceAll('\n', '\r\n'));
   assert.deepEqual(ws.plan().changes, []);
 });
@@ -255,6 +262,40 @@ test('current version stamp does not hide manual edits inside a managed charter 
   ws.put(charter, original.replace(managedStart, '$&Ручная вставка.\n'));
   const before = ws.snapshot();
   assert.notEqual(ws.run('plan').status, 0);
+  assert.deepEqual(ws.snapshot(), before);
+});
+
+test('an installed update uses the matching sibling package and treats an old block at the current version as a conflict', t => {
+  const ws = fixture(t);
+  const cache = mkdtempSync(join(tmpdir(), 'beerpowers-test-cache-'));
+  t.after(() => rmSync(cache, {recursive:true, force:true}));
+  const installed = join(cache, targetVersion);
+  cpSync(packageRoot, installed, {recursive:true});
+  const previous = join(cache, legacyState.beerpowers);
+  cpSync(previousPackage(t), previous, {recursive:true});
+  const resource = 'templates/roles/reviewer-agent.md';
+  const reviewer = readFileSync(join(packageRoot, resource), 'utf8');
+  const oldReviewer = reviewer.replace('<!-- beerpowers:engine diff-base -->', '$&\nПрежнее правило ревью.');
+  assert.notEqual(oldReviewer, reviewer);
+  mkdirSync(join(previous, dirname(resource)), {recursive:true});
+  writeFileSync(join(previous, resource), oldReviewer);
+  const namedRole = '.codex/agents/review-catalog.md';
+  ws.put(namedRole, oldReviewer);
+  ws.put(charter, manualCharter + oldTeamBlock + '\n');
+  const run = (...args) => spawnSync(process.execPath, [join(installed, 'bin/update.mjs'), ...args],
+    {cwd:ws.root, env:ws.env, encoding:'utf8'});
+  const plan = run('plan');
+  assert.equal(plan.status, 0, plan.stderr);
+  const apply = run('apply', JSON.parse(plan.stdout).planId);
+  assert.equal(apply.status, 0, apply.stderr);
+  const updatedRole = blocks(ws.read(namedRole).replaceAll('\r\n', '\n'), namedRole);
+  assert.equal(updatedRole.get('diff-base').text, blocks(reviewer.replaceAll('\r\n', '\n'), resource).get('diff-base').text);
+  assert.ok(!updatedRole.has('screenshots-gate'), 'the project has UI disabled');
+  ws.put('AGENTS.md', entry + '\n');
+  const before = ws.snapshot();
+  const conflict = run('plan');
+  assert.notEqual(conflict.status, 0);
+  assert.match(conflict.stderr, /Conflict AGENTS.md \[entry\]/);
   assert.deepEqual(ws.snapshot(), before);
 });
 

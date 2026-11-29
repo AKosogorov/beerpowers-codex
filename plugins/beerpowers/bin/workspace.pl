@@ -994,18 +994,6 @@ my $instructions = -f $agents ? markdown_prose(read_file($agents)) : '';
 my $begin = '<!-- beerpowers:engine entry -->';
 my $end = '<!-- /beerpowers:engine -->';
 my $extra = '';
-my $restored_entry;
-if (-f $agents && index($instructions, $begin) < 0 && !$operation) {
-    my $result = parse_json(render_json('memory-engine', {
-        documents => {$agents => decode('UTF-8', read_file($agents))},
-        check => $doctor ? JSON::PP::true : JSON::PP::false,
-        previous => $machine_plan ? $ENV{BEERPOWERS_PREVIOUS_PACKAGE} : undef,
-    }));
-    if (exists $result->{$agents}) {
-        $restored_entry = encode('UTF-8', $result->{$agents});
-        $instructions = markdown_prose($restored_entry);
-    }
-}
 if (index($instructions, $begin) < 0 && !$doctor) {
     my $other_blocks = $instructions;
     $other_blocks =~ s/^<!-- beerpowers:engine [\w-]+(?: if=[\w:.-]+)? -->\r?\n(?:(?!<!-- \/?beerpowers:engine).)*?^<!-- \/beerpowers:engine -->\r?$//msg;
@@ -1018,7 +1006,7 @@ if (index($instructions, $begin) < 0 && !$doctor) {
 my $entry_replaced = 0;
 if (!$doctor && -f $agents) {
     my $before = read_file($agents);
-    my $after = $restored_entry // $before;
+    my $after = $before;
     my %retired_entry = (
         'role-packet' => 'Тимлид читает .codex/role-settings.json и применимые .codex/rules/ перед работой с продуктом. Для ролевых задач BeerPowers явно передаёт инструкции через role-packet. При смене путей подбери правила заново. Запись в память роли ограничена её каталогом .codex/agent-memory/.',
         'products' => 'Для каждого выбранного продукта команды берутся из memory/commands/<репо>.md, профиль из .codex/git-settings.json, правила роли из .codex/role-settings/<репо>.json. Выбирай продукт через BEERPOWERS_REPO.',

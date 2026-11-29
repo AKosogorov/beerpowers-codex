@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { blocks } from '../plugins/beerpowers/bin/lib/markdown-engine.mjs';
 import { refreshCharter, renderCharter } from '../plugins/beerpowers/bin/lib/charter.mjs';
+import { refreshRole } from '../plugins/beerpowers/bin/lib/role-setup.mjs';
 
 const fileText = file => readFileSync(new URL('../plugins/beerpowers/templates/charter/' + file + '.md', import.meta.url),'utf8').replaceAll('\r\n','\n');
 const rosters = {api:['backend'], cms:['database']};
@@ -53,7 +54,7 @@ test('setup removes generated aliases from an existing model table and keeps nat
   const table = '| Роль | Модель | Причина |\n|---|---|---|\n';
   const current = renderCharter({...settings,file,template,overrides:{MODELS:table + override}});
   const source = current.replace(override, alias + '\n' + override) + '\n~~~md\n' + table + alias + '\n~~~\n';
-  const updated = refreshCharter({file,template,text:source,ui:true});
+  const updated = refreshCharter({file,template,text:source,ui:true,setup:true});
   assert.equal(updated, current + '\n~~~md\n' + table + alias + '\n~~~\n');
   assert.throws(() => renderCharter({...settings,file,template,overrides:{MODELS:table + '| architect | opus | custom |'}}), /ID модели Codex/);
 });
@@ -69,7 +70,7 @@ test('в архивном уставе адрес пакета меняется 
   assert.ok(result.includes(link + '\n\n' + local + '\n\n' + example));
   const oldPm = 'Условия переходов и handoff — в reference/feature-pipeline.md#артефакты-и-статусы установленного пакета.';
   const text = result + '\n' + oldPm + '\n\n~~~md\n' + oldPm + '\n~~~\n';
-  const updated = refreshCharter({file,template,text,ui:true});
+  const updated = refreshCharter({file,template,text,ui:true,setup:true});
   assert.equal(updated, text.replace(oldPm, oldPm.replace('reference/', 'beerpowers:reference/')));
 });
 
@@ -78,7 +79,7 @@ test('обновление убирает только сгенерирован�
   const table = '| Проект | Команды обязательных проверок |\n|---|---|\n| `api` | `memory/commands/api.md`, раздел «Гейты» |';
   const notes = 'Своя команда перед таблицей.\n\n' + table + '\n\nАбзац проекта после таблицы.';
   const current = renderCharter({...settings, file, template, overrides:{GATES_EXTRA:notes}});
-  const refresh = text => refreshCharter({file, template, text, ui:true});
+  const refresh = text => refreshCharter({file, template, text, ui:true,version:'0.12.0'});
   const fenced = '\n~~~md\n' + table + '\n~~~\n';
   assert.equal(refresh(current + fenced), current.replace(table + '\n\n','') + fenced);
   const custom = current.replace(table, table + '\n| Свой сервис | Ручная проверка |');
@@ -112,4 +113,33 @@ test('conditional blocks follow the saved UI flag on both transitions and keep s
     for (const name of names) assert.equal(blocks(removed,file).has(name),false);
     assert.equal(refreshCharter({file,template,text:removed,ui:false}),removed);
   }
+});
+
+test('update preserves unmarked template text and requires a migration for a missing or removed block', () => {
+  const file = 'team-lead', template = fileText(file);
+  const current = renderCharter({...settings, file, template});
+  const effort = blocks(template, file).get('effort').text;
+  const unmarked = effort.split('\n').slice(1, -1).join('\n');
+  assert.throws(() => refreshCharter({file, template, text:current.replace(effort, unmarked), ui:true}), /Conflict.*effort/);
+  assert.throws(() => refreshCharter({file, template:template.replace(effort, ''), prior:template, text:current, ui:true}),
+    /Conflict.*effort.*удалён/);
+  const project = current + '\n' + unmarked + '\n';
+  assert.equal(refreshCharter({file, template, text:project, ui:true}), project);
+  const manual = '# Тимлид\r\n\r\n## Effort и модель роли\r\nМоя таблица.  \r\n\r\n## Порядок гейтов\r\nМои правила.\r\n';
+  assert.equal(refreshCharter({file, template, text:manual, ui:true, version:'0.11.0'}), manual);
+});
+
+test('role update displays both texts for manual edits, including changes to disabled blocks', () => {
+  const canonical = '<!-- beerpowers:engine screen if=ui:true -->\nПроверить экран\n<!-- /beerpowers:engine -->';
+  const edited = canonical.replace('Проверить экран', 'Ручное правило');
+  const file = 'frontend-agent.md';
+  for (const ui of [true, false]) {
+    for (const previous of [null, canonical]) {
+      assert.throws(() => refreshRole(edited, canonical, previous, ui, file), error =>
+        error.message.includes(file + ' [screen]') && error.message.includes(edited) && error.message.includes(canonical));
+    }
+  }
+  const outside = 'Проверить экран\r\n';
+  assert.equal(refreshRole(outside, canonical, canonical, true, file), outside);
+  assert.equal(refreshRole(edited, canonical, null, true, file, {setup:true}), edited);
 });

@@ -1,7 +1,7 @@
 // Переносит проектные вставки между заголовками и именованными блоками устава.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { blocks, knownBlock, markupLines, restoreBoundaries } from './markdown-engine.mjs';
+import { assertBlockVersion, assertNoRemovedBlocks, blocks, markupLines } from './markdown-engine.mjs';
 import { isClaudeModel } from './role-metadata.mjs';
 import { referenceFiles, referenceNamespace } from './role-references.mjs';
 
@@ -159,9 +159,7 @@ function recover(template, source, file, rosters, allowed) {
   const preamble = source.slice(0, entries[0]?.start ?? source.length);
   for (const [i,row] of entries.entries()) {
     const canonical = expected.get(row.key);
-    if (row.name && canonical && row.text !== canonical.text && allowed?.get(row.key)?.text !== row.text) {
-      throw Error('Conflict ' + file + ' [' + row.key + ']: изменён управляемый блок');
-    }
+    if (row.name && canonical) assertBlockVersion(file, row, canonical, allowed?.get(row.key));
     let content = source.slice(row.end,entries[i+1]?.start ?? source.length).trim();
     if (row.key === 'title') content = content.replace(/^(?:\*\*Версия charter:\*\* 2\.0 · \*\*generated-by: beerpowers v[\d.]+ · mode: plugin-linked\*\*|<!-- generated-by: beerpowers-codex v[\d.]+ · mode: plugin-linked -->)$/gm,'').trim();
     if (row.key === '## Команда разработки') { put('DEV_SECTION', row.key + '\n\n' + content); continue; }
@@ -238,17 +236,19 @@ export function renderCharter({file,template,slots,overrides={},source='',roster
 
 // У существующего документа владелец всего текста за границами маркеров — проект.
 // Для выпусков с сокращённым шаблоном извлекаются его слоты до восстановления структуры.
-export function refreshCharter({file,text,template,prior,ui,version,rosters={}}) {
+export function refreshCharter({file,text,template,prior,ui,version,rosters={},setup=false,skipBlock}) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const line = str => str.replaceAll('\n',eol);
   const plain = str => str.replaceAll('\r\n','\n');
-  if (file === 'team-charter') text = nativeModelTable(text);
   const expected = blocks(template,file);
   const historic = prior ? blocks(plain(prior),file) : new Map();
-  text = restoreBoundaries(text, file, expected, historic);
   const existing = blocks(text,file);
-  const intro = file === 'team-charter' ? 'charter-intro' : 'lead-intro';
-  if (!existing.has(intro) && !existing.has(file === 'team-charter' ? 'intake' : 'effort-questions')) {
+  assertNoRemovedBlocks(file, existing, expected, historic);
+  const delivery = file === 'team-charter' ? 'codex-team' : 'codex-lead';
+  // В 0.12.0 устав и бриф получили полный набор блоков архивного шаблона.
+  const legacy = /^0\.(?:[0-9]|1[01])\./.test(version ?? '');
+  if (![...existing.keys()].some(name => expected.has(name) && name !== delivery)) {
+    if (!legacy || !existing.has(delivery)) return text;
     const headings = new Set(anchors(text,file).map(row => row.key));
     const built = file === 'team-charter' ? headings.has('## Состав') && headings.has('## Назначение')
       : headings.has('## Effort и модель роли') && headings.has('## Порядок гейтов');
@@ -263,16 +263,20 @@ export function refreshCharter({file,text,template,prior,ui,version,rosters={}})
       slots:{BEERPOWERS_VERSION:stamp}}));
   }
   for (const [name,canonical] of expected) {
+    if (name === skipBlock) continue;
     const found = blocks(text,file).get(name);
     const enabled = !canonical.condition || (canonical.condition === 'ui:true' && ui);
     if (found) {
       const current = plain(found.text);
       if (enabled && canonical.text === current) continue;
-      if (current !== canonical.text && historic.get(name)?.text !== current && !knownBlock(file, found, canonical)) throw Error('Conflict ' + file + ' [' + name + ']: изменён управляемый блок');
+      assertBlockVersion(file, found, canonical, historic.get(name));
       const after = text.slice(found.end);
       const suffix = !enabled && after.startsWith(eol + eol) ? after.slice(eol.length * 2) : after;
       text = text.slice(0,found.start) + (enabled ? line(canonical.text) : '') + suffix;
     } else if (enabled) {
+      if (!canonical.condition && !legacy && !setup) {
+        throw Error('Conflict ' + file + ' [' + name + ']: укажите место для отсутствующего блока; в реестре нет применимой миграции.');
+      }
       const actual = new Map(anchors(text,file).map(row => [row.key,row]));
       const following = anchors(template,file).find(row => row.start > canonical.end && actual.has(row.key));
       const offset = following ? actual.get(following.key).start : text.length;
@@ -280,6 +284,8 @@ export function refreshCharter({file,text,template,prior,ui,version,rosters={}})
       text = text.slice(0,offset) + gap + line(canonical.text) + eol + eol + text.slice(offset);
     }
   }
+  if (!setup && !legacy && version !== '0.12.0') return text;
+  if (file === 'team-charter') text = nativeModelTable(text);
   if (file === 'team-lead') {
     // 0.12.0 добавляла эту таблицу после проектных дополнений к гейтам.
     // Удаляем только точную форму сгенерированного Markdown в исходном слоте.
@@ -302,5 +308,5 @@ export function refreshCharter({file,text,template,prior,ui,version,rosters={}})
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const request = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-  process.stdout.write(request.text !== undefined ? refreshCharter(request) : renderCharter(request));
+  process.stdout.write(request.text !== undefined ? refreshCharter({...request,setup:true}) : renderCharter(request));
 }
