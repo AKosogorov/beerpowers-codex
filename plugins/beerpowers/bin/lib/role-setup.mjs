@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { workspacePath } from './ui-workspace.mjs';
 import { readCharter } from './role-context.mjs';
-import { assertBlockVersion, assertNoRemovedBlocks, blocks, markupLines } from './markdown-engine.mjs';
+import { assertBlockVersion, assertNoRemovedBlocks, blockConflict, blocks, markupLines } from './markdown-engine.mjs';
 import { isClaudeModel, parseFrontmatter, roleFilename, roleMetadata, setFrontmatterField } from './role-metadata.mjs';
 
 const templates = fileURLToPath(new URL('../../templates/', import.meta.url));
@@ -85,7 +85,7 @@ const roleMemoryPointer = 'Сюда — только `feedback_*.md`: попра
 
 // Два независимых якоря для вставки нового блока: следующий реальный заголовок или
 // следующий именованный блок. Заголовки из примеров ADR/PRD за якоря не принимаются.
-export function refreshRole(text, canonical, previous, ui, file, {setup = false} = {}) {
+export function refreshRole(text, canonical, previous, ui, file, {setup = false, migration} = {}) {
   const header = hasHeader(text) ? parseFrontmatter(text, file).header : '';
   text = text.slice(header.length);
   const templateBody = doc => doc.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '');
@@ -94,7 +94,7 @@ export function refreshRole(text, canonical, previous, ui, file, {setup = false}
   const expected = blocks(normalize(canonical), file);
   const prior = previous ? blocks(normalize(previous), file) : null;
   const current = blocks(text, file);
-  assertNoRemovedBlocks(file, current, expected, prior);
+  assertNoRemovedBlocks(file, current, expected, prior, migration);
   if (![...current.keys()].some(name => expected.has(name))) return header + text; // Полностью авторский бриф.
   const headings = (doc, markers) => [...markupLines(doc)].filter(row => /^#{1,6}\s+/.test(row.content) &&
     ![...markers.values()].some(marker => marker.start <= row.start && row.end <= marker.end));
@@ -107,7 +107,8 @@ export function refreshRole(text, canonical, previous, ui, file, {setup = false}
       if (!enabled) continue;
       if (!block.condition) {
         if (setup) continue;
-        throw Error('Conflict ' + file + ' [' + name + ']: укажите место для отсутствующего блока; в реестре нет применимой миграции.');
+        blockConflict(file, name, 'укажите место для отсутствующего блока', null, block, migration);
+        continue;
       }
       const headingsInBody = headings(text, live);
       const following = anchors.slice(anchors.indexOf(block) + 1).map(anchor =>
@@ -120,7 +121,7 @@ export function refreshRole(text, canonical, previous, ui, file, {setup = false}
     const old = normalize(found.text);
     if (enabled && old === block.text) continue;
     if (setup && old !== block.text && adaptBrief(old) !== block.text) continue;
-    if (!setup) assertBlockVersion(file, found, block, prior?.get(name));
+    if (!setup && !assertBlockVersion(file, found, block, prior?.get(name), migration)) continue;
     text = text.slice(0, found.start) + (enabled ? block.text.replaceAll('\n',eol) : '') + text.slice(found.end);
   }
   return header + text;

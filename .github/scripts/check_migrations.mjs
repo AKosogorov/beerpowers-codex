@@ -5,6 +5,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { migrationHistory } from '../../plugins/beerpowers/bin/lib/block-migrations.mjs';
 import { blocks } from '../../plugins/beerpowers/bin/lib/markdown-engine.mjs';
 
 const pkg = 'plugins/beerpowers';
@@ -62,6 +63,7 @@ const generators = {
   'bin/lib/update-setup.mjs': [
     [/export function setupAdditions\([\s\S]*/, []]
   ],
+  'bin/lib/block-migrations.mjs': [[/[\s\S]+/, managedBlocks]],
   'bin/lib/markdown-engine.mjs': [[/[\s\S]+/, managedBlocks]],
   'bin/lib/charter.mjs': [[/[\s\S]+/, ['codex-team', 'codex-lead']]],
   'bin/lib/role-setup.mjs': [[/[\s\S]+/, []]],
@@ -100,6 +102,14 @@ function checkMigrations(reference) {
   ].filter(Boolean));
   const tree = new Set(git('ls-tree', '-r', '--name-only', '-z', base, '--', registry, ...relativePaths).split('\0'));
   const previous = path => tree.has(path) ? normalized(git('show', `${base}:${path}`)) : null;
+  const {version} = JSON.parse(file(`${pkg}/.codex-plugin/plugin.json`));
+  const baseVersion = JSON.parse(git('show', `${base}:${pkg}/.codex-plugin/plugin.json`)).version;
+  const entry = releaseEntry(file(registry), version);
+  // Неподнятая версия встречается при локальной проверке незавершённого выпуска.
+  const history = baseVersion === version
+    ? migrationHistory('0.0.0', version, '## ' + version + '\n' + entry)
+    : migrationHistory(baseVersion, version, file(registry));
+  const problems = [];
   const triggers = [];
   const affectedBlocks = new Set();
   for (const path of [...names].sort()) {
@@ -107,12 +117,19 @@ function checkMigrations(reference) {
     if (before === after) continue;
     if (path.startsWith(pkg + '/templates/')) {
       const template = path.slice((pkg + '/templates/').length);
-      if (managedSources.has(template) || memorySources.has(template)) {
+      if (managedSources.has(template) || memorySources.has(template) || /^roles\/[\w-]+-agent\.md$/.test(template)) {
         const oldBlocks = blocks(before ?? '', path), newBlocks = blocks(after ?? '', path);
         const changed = [...new Set([...oldBlocks.keys(), ...newBlocks.keys()])]
           .filter(id => oldBlocks.get(id)?.text !== newBlocks.get(id)?.text);
         if (!changed.length && before !== null && after !== null) continue;
-        for (const id of changed) affectedBlocks.add(id);
+        const target = template.replace(/^charter\//, '.codex/').replace(/^roles\//, '.codex/agents/');
+        for (const id of changed) {
+          affectedBlocks.add(id);
+          const old = oldBlocks.get(id), current = newBlocks.get(id);
+          if (old && current && history(target, id, current.text) !== old.text) {
+            problems.push('Запись миграции не восстанавливает прежний блок `' + id + '` в ' + target + '.');
+          }
+        }
       }
     } else {
       const changed = generators[path.slice(pkg.length + 1)].filter(([section]) =>
@@ -127,9 +144,6 @@ function checkMigrations(reference) {
     console.log(`Управляемые шаблоны и генерация совпадают с базой ${base}.`);
     return;
   }
-  const {version} = JSON.parse(file(`${pkg}/.codex-plugin/plugin.json`));
-  const entry = releaseEntry(file(registry), version);
-  const problems = [];
   if (!entry || entry === releaseEntry(previous(registry), version)) {
     problems.push(`Добавьте или обновите запись «## ${version}» в ${registry}.`);
   }

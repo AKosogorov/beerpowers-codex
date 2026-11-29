@@ -1,7 +1,7 @@
 // Переносит проектные вставки между заголовками и именованными блоками устава.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { assertBlockVersion, assertNoRemovedBlocks, blocks, markupLines } from './markdown-engine.mjs';
+import { assertBlockVersion, assertNoRemovedBlocks, blockConflict, blocks, markupLines } from './markdown-engine.mjs';
 import { isClaudeModel } from './role-metadata.mjs';
 import { referenceFiles, referenceNamespace } from './role-references.mjs';
 
@@ -236,14 +236,14 @@ export function renderCharter({file,template,slots,overrides={},source='',roster
 
 // У существующего документа владелец всего текста за границами маркеров — проект.
 // Для выпусков с сокращённым шаблоном извлекаются его слоты до восстановления структуры.
-export function refreshCharter({file,text,template,prior,ui,version,rosters={},setup=false,skipBlock}) {
+export function refreshCharter({file,text,template,prior,ui,version,rosters={},setup=false,skipBlock,migration}) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const line = str => str.replaceAll('\n',eol);
   const plain = str => str.replaceAll('\r\n','\n');
   const expected = blocks(template,file);
   const historic = prior ? blocks(plain(prior),file) : new Map();
   const existing = blocks(text,file);
-  assertNoRemovedBlocks(file, existing, expected, historic);
+  assertNoRemovedBlocks(file, existing, expected, historic, migration);
   const delivery = file === 'team-charter' ? 'codex-team' : 'codex-lead';
   // В 0.12.0 устав и бриф получили полный набор блоков архивного шаблона.
   const legacy = /^0\.(?:[0-9]|1[01])\./.test(version ?? '');
@@ -253,6 +253,11 @@ export function refreshCharter({file,text,template,prior,ui,version,rosters={},s
     const built = file === 'team-charter' ? headings.has('## Состав') && headings.has('## Назначение')
       : headings.has('## Effort и модель роли') && headings.has('## Порядок гейтов');
     if (!built) return text;
+    if (migration) {
+      const block = existing.get(delivery);
+      if (!assertBlockVersion(file, block, expected.get(delivery), historic.get(delivery), migration)) return text;
+      historic.set(delivery, block);
+    }
     const title = anchors(text,file).find(row => row.key === 'title')?.content;
     if (!title) throw Error('Не найден заголовок ' + file);
     const stamp = '<!-- generated-by: beerpowers-codex v' + version + ' · mode: plugin-linked -->';
@@ -269,13 +274,14 @@ export function refreshCharter({file,text,template,prior,ui,version,rosters={},s
     if (found) {
       const current = plain(found.text);
       if (enabled && canonical.text === current) continue;
-      assertBlockVersion(file, found, canonical, historic.get(name));
+      if (!assertBlockVersion(file, found, canonical, historic.get(name), migration)) continue;
       const after = text.slice(found.end);
       const suffix = !enabled && after.startsWith(eol + eol) ? after.slice(eol.length * 2) : after;
       text = text.slice(0,found.start) + (enabled ? line(canonical.text) : '') + suffix;
     } else if (enabled) {
       if (!canonical.condition && !legacy && !setup) {
-        throw Error('Conflict ' + file + ' [' + name + ']: укажите место для отсутствующего блока; в реестре нет применимой миграции.');
+        blockConflict(file, name, 'укажите место для отсутствующего блока', null, canonical, migration);
+        continue;
       }
       const actual = new Map(anchors(text,file).map(row => [row.key,row]));
       const following = anchors(template,file).find(row => row.start > canonical.end && actual.has(row.key));

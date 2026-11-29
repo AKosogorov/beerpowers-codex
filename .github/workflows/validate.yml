@@ -23,6 +23,8 @@ jobs:
           node-version: '24'
       - name: Проверить повышение версии пакета
         run: node .github/scripts/check_release.mjs 'HEAD^1'
+      - name: Проверить переходы управляемых блоков
+        run: node .github/scripts/check_migrations.mjs --base 'HEAD^1'
 
   codex:
     name: codex (${{ matrix.label }})

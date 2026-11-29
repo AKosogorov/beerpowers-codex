@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { migrationHistory } from '../plugins/beerpowers/bin/lib/block-migrations.mjs';
+import { blocks } from '../plugins/beerpowers/bin/lib/markdown-engine.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,6 +62,7 @@ test('requires an explicit available Git base', t => {
 
 test('new templates and changed managed blocks require a new entry under the package version', t => {
   const f = fixture(t);
+  const oldEntry = readFileSync(join(source, 'templates/AGENTS.md'), 'utf8').match(/<!-- beerpowers:engine entry -->[\s\S]*?<!-- \/beerpowers:engine -->/)[0];
   f.put('templates/roles/presets/new-role.md', 'New role\n');
   assert.match(f.run('--base', 'HEAD').stderr, /new-role\.md/);
   f.put('templates/AGENTS.md', '<!-- beerpowers:engine entry -->\nNew managed text\n<!-- /beerpowers:engine -->\n');
@@ -69,6 +72,8 @@ test('new templates and changed managed blocks require a new entry under the pac
   assert.equal(incomplete.status, 1);
   assert.match(incomplete.stderr, /блок `entry`/);
   f.register('Добавлен шаблон роли и обновлён блок ' + section + '.');
+  assert.match(f.run('--base', 'HEAD').stderr, /не восстанавливает прежний блок/);
+  f.register('Обновлён блок ' + section + '.\n\n```markdown previous=AGENTS.md\n' + oldEntry + '\n```');
   const result = f.run('--base', 'HEAD');
   assert.equal(result.status, 0, result.stderr);
 });
@@ -113,4 +118,33 @@ test('shared setup file creation requires a migration naming the seeded blocks',
   f.register('Изменено начальное содержимое файлов с блоками `codex-team`, `codex-lead` и `codex-memory`.');
   const result = f.run('--base', 'HEAD');
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('the cold-cache registry covers each changed block of the 0.12.1 release', () => {
+  const version = JSON.parse(readFileSync(join(source, '.codex-plugin/plugin.json'), 'utf8')).version;
+  const history = migrationHistory('0.12.1', version);
+  for (const [file, expected] of Object.entries({
+    'team-charter': {'git-roles':'**База для диффа** закреплена', 'task-artifacts':'исходный Base-SHA каждого репозитория'},
+    'team-lead': {'task-class':'минимальную правку вносит тимлид', 'effort-questions':'проверенный `Base-SHA` из',
+      git:'Базу полного диффа получи из `Base-SHA` preflight.'},
+  })) {
+    const path = '.codex/' + file + '.md';
+    const current = blocks(readFileSync(join(source, 'templates/charter', file + '.md'), 'utf8').replaceAll('\r\n', '\n'), path);
+    for (const [name, oldLine] of Object.entries(expected)) {
+      assert.ok(history(path, name, current.get(name).text)?.includes(oldLine), file + '#' + name);
+    }
+  }
+});
+
+test('registry reverses successive transitions and rejects ambiguous lines', () => {
+  const path = 'memory/MEMORY.md', name = 'memory-intro';
+  const entry = (version, before, after) => '## ' + version + '\n\n```diff previous=' + path + '#' + name +
+    '\n-' + before + '\n+' + after + '\n```\n';
+  const registry = entry('0.2.0', 'first', 'second') + entry('0.3.0', 'second', 'third');
+  const history = migrationHistory('0.1.0', '0.3.0', registry);
+  assert.equal(history(path, name, 'other\nthird\nend'), 'other\nfirst\nend');
+  assert.throws(() => history(path, name, 'third\nthird'), /Неоднозначная замена/);
+  assert.equal(history(path, 'local', 'third'), null);
+  const incomplete = '<!-- beerpowers:diff-base 0.1.0 -->\n' + registry;
+  assert.equal(migrationHistory('0.0.9', '0.3.0', incomplete)(path, name, 'third'), null);
 });
