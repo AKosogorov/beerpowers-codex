@@ -18,10 +18,6 @@ my $product = 'projects/demo';
 my $code = 'fix/header-scroll';
 my $file = "memory/tasks/$code/preflight.md";
 my $json = JSON::PP->new->utf8;
-my %brief = (class => 'lean', reason => 'One UI zone, existing example', statement => "Keep \"scroll\".\nPreserve position.",
-    scope => 'Header only', acceptance => 'Position remains constant', forks => 'None', stops => 'Second layer');
-my $note = {date => '2026-11-24', quote => "Also retain focus.\nExactly here. " . chr(0x42F), effect => 'Include keyboard focus'};
-
 sub put {
     open my $fh, '>:raw', $_[0] or die "$_[0]: $!";
     print {$fh} $_[1];
@@ -46,7 +42,6 @@ sub git {
     return $out;
 }
 sub start {
-    local $ENV{BEERPOWERS_TASK_JSON} = $json->encode(\%brief);
     return run_cmd($^X, $handler, 'task-start', @_);
 }
 sub snapshot {
@@ -89,149 +84,26 @@ my $initial = git('rev-parse', 'HEAD');
 my $snapshot = snapshot();
 my ($status, $out) = start($code, '--preview');
 is($status, 0, 'preview supported on legacy workspace');
-like($out, qr/Compatible workspace: created by 0\.2\.0/, 'package mismatch reported');
-like($out, qr/Class: lean.*Stop conditions: Second layer/s, 'preview reaches intake');
-is_deeply(snapshot(), $snapshot, 'preview preserves every file including both Git directories');
-for my $bad ('../outside', 'fix//bad', 'fix/NUL.txt', 'fix/COM1', 'fix/a.', 'fix/a.lock', 'fix/../x',
-        'a:b', 'HEAD', 'stable', '-b', 'fix\\bad', '.git', 'fix/.git/setup') {
+my $request = $json->decode($out);
+is($request->{tasks}[0]{code}, $code, 'descriptive name accepts slash');
+is_deeply(snapshot(), $snapshot, 'preview preserves both checkouts and their indexes');
+for my $bad ('../outside', 'fix//bad', 'fix/NUL.txt', 'fix/COM1', 'a:b', 'HEAD', '-b', 'fix\\bad') {
     isnt((start($bad))[0], 0, "reject $bad");
 }
-for my $flags (['--unknown'], ['--repo'], ['--repo', 'missing']) {
-    isnt((start($code, @$flags))[0], 0, "reject @$flags");
-}
-is_deeply(snapshot(), $snapshot, 'unsupported calls leave no writes');
-make_path('memory/tasks/CaseSensitive', "$tmp/outside");
-isnt((start('casesensitive/new'))[0], 0, 'case alias in parent rejected');
-SKIP: {
-    my $link = 'memory/tasks/link';
-    # Git for Windows can emulate symlink() by copying the directory. Create
-    # an actual NTFS junction to exercise the host's path traversal behavior.
-    if ($^O eq 'cygwin') {
-        local $ENV{BP_TEST_LINK} = Cygwin::posix_to_win_path(getcwd() . "/$link");
-        local $ENV{BP_TEST_TARGET} = Cygwin::posix_to_win_path("$tmp/outside");
-        system('powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-            'New-Item -ItemType Junction -ErrorAction Stop -Path $env:BP_TEST_LINK -Target $env:BP_TEST_TARGET | Out-Null') == 0
-            or die "Cannot create test junction";
-    } else {
-        skip 'filesystem cannot create symlink', 2 unless symlink("$tmp/outside", $link);
-    }
-    isnt((start('link/new'))[0], 0, 'linked task path stopped');
-    ok(!-e "$tmp/outside/new", 'nothing created through link');
-    if ($^O eq 'cygwin') {
-        local $ENV{BP_TEST_LINK} = Cygwin::posix_to_win_path(getcwd() . "/$link");
-        system('powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-            '[IO.Directory]::Delete($env:BP_TEST_LINK)') == 0 or die "Cannot remove test junction";
-    } else {
-        unlink $link or die $!;
-    }
-}
-rmdir 'memory/tasks/CaseSensitive' or die $!;
-rmdir 'memory/tasks' or die $!;
-{
-    local $ENV{BEERPOWERS_TASK_JSON} = $json->encode(\%brief);
-    ($status, $out) = run_cmd($^X, $handler, 'task-plan', $code);
-    is($status, 0, 'internal plan reads origin before ordinary start');
-    like($out, qr/Base: origin\/stable \Q$remote_tip\E/, 'plan resolves remote HEAD instead of stale tracking ref');
-    is_deeply(snapshot(), $snapshot, 'internal plan is read-only');
-}
-put('unrelated.txt', 'staged by user');
-git('add', 'unrelated.txt');
-isnt((start($code))[0], 0, 'outer staged work stops preparation');
-is(git('show', ':unrelated.txt'), 'staged by user', 'unrelated index entry retained');
-git('restore', '--staged', '--', 'unrelated.txt');
-unlink 'unrelated.txt' or die $!;
-put('.codex/git-settings.json', '{"repos":{"demo":"custom"}}');
-isnt((start($code))[0], 0, 'unsupported custom profile');
-git('restore', '.codex/git-settings.json');
-put("$product/other", 'mine');
-{
-    local $ENV{BEERPOWERS_TASK_JSON} = $json->encode(\%brief);
-    ($status, $out) = run_cmd($^X, $handler, 'task-plan', $code);
-    is($status, 0, 'dirty product can plan independent checkout');
-    like($out, qr{worktrees/\Q$code\E/demo}, 'plan names separate worktree');
-}
-ok(!-e 'memory/tasks', 'no premature artifacts');
-is(read_all("$product/other"), 'mine', 'untracked product work retained');
-unlink "$product/other" or die $!;
-git('-C', $product, 'checkout', '-qb', 'other');
-git('-C', $product, 'remote', 'set-url', 'origin', "$tmp/unavailable");
-$snapshot = snapshot();
-is((start($code, '--preview'))[0], 0, 'preview succeeds on occupied branch with unreachable origin');
-is_deeply(snapshot(), $snapshot, 'offline preview has no side effects');
-git('-C', $product, 'remote', 'set-url', 'origin', "$tmp/remote.git");
-{
-    local $ENV{BEERPOWERS_TASK_JSON} = $json->encode(\%brief);
-    ($status, $out) = run_cmd($^X, $handler, 'task-plan', $code);
-    is($status, 0, 'occupied branch selects independent checkout');
-    like($out, qr{worktrees/\Q$code\E/demo}, 'occupied branch worktree path');
-}
-git('-C', $product, 'checkout', '-q', 'stable');
-
-# Fail the external commit after staging. A retry may finish exactly this
-# artifact, while a manual edit after the interruption must stop the retry.
-my $hooks = "$tmp/hooks";
-make_path($hooks);
-put("$hooks/pre-commit", "#!/bin/sh\nexit 1\n");
-chmod 0755, "$hooks/pre-commit" or die $!;
-git('config', 'core.hooksPath', $hooks);
-$brief{clarifications} = [$note];
-isnt((start($code))[0], 0, 'simulated interruption after staging');
-ok(-f $file && -f '.git/beerpowers-task-start.json', 'recoverable pending artifact');
-is(git('rev-parse', 'HEAD'), $initial, 'no premature artifact commit');
-is(git('-C', $product, 'branch', '--show-current'), 'stable', 'product branch untouched during commit failure');
-my $pending_body = read_all($file);
-put($file, "$pending_body\nManual change\n");
-isnt((start($code))[0], 0, 'manual edit after interruption stops retry');
-is(read_all($file), "$pending_body\nManual change\n", 'interrupted manual work preserved');
-put($file, $pending_body);
-unlink "$hooks/pre-commit" or die $!;
-is((start($code))[0], 0, 'retry completes');
-is(git('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), $file, 'only preflight in outer commit');
-is(git('-C', $product, 'rev-parse', 'HEAD'), $remote_tip, 'branch starts at advertised remote commit');
-is(git('-C', $product, 'branch', '--show-current'), $code, 'literal branch name including slash');
-ok(!-e '.git/beerpowers-task-start.json' && !-e "memory/tasks/$code/git-flow.md" && !-e "memory/tasks/$code/tracker",
-    'ordinary base has only preflight');
-like($pending_body, qr/> Keep "scroll"\.\n> Preserve position\./, 'source quoted verbatim');
-like($pending_body, qr/2026-11-24.*> Also retain focus\.\n> Exactly here\..*Include keyboard focus/s, 'dated quote and impact');
-ok(index($pending_body, encode('UTF-8', chr(0x42F))) >= 0, 'UTF-8 input preserved through environment');
-put($file, "$pending_body\nManual section\n");
-git('add', '--', $file);
-git('commit', '-qm', 'manual edit');
-put("$product/work", 'done before resume');
-git('-C', $product, 'add', '.');
-git('-C', $product, 'commit', '-qm', 'manual product progress');
-my $outer = git('rev-parse', 'HEAD');
-my $inner = git('-C', $product, 'rev-parse', 'HEAD');
-$snapshot = snapshot();
-is((start($code, '--preview'))[0], 0, 'resume preview');
-is_deeply(snapshot(), $snapshot, 'resume preview preserves both histories, indexes and working files');
-is((start($code))[0], 0, 'unchanged resume');
-is(git('rev-parse', 'HEAD'), $outer, 'no duplicate artifact commit');
-is(git('-C', $product, 'rev-parse', 'HEAD'), $inner, 'product progress retained');
-is(read_all($file), "$pending_body\nManual section\n", 'manual section and previous quote retained');
-$brief{clarifications} = [{%$note, quote => 'New decision', effect => 'Extend scope'}];
-is((start($code))[0], 0, 'new clarification');
-like(read_all($file), qr/Manual section.*> New decision\n/s, 'append after manual bytes');
-git('-C', $product, 'checkout', '-q', 'stable');
-$brief{class} = 'trivial';
-$brief{clarifications} = [];
-$outer = git('rev-parse', 'HEAD');
-is((start('typo/readme'))[0], 0, 'trivial preparation');
-ok(!-e 'memory/tasks/typo', 'trivial has no folder');
-is(git('rev-parse', 'HEAD'), $outer, 'trivial has no artifact commit');
-is((start('typo/readme'))[0], 0, 'trivial repeat preserves branch');
-git('-C', $product, 'checkout', '-q', 'stable');
-$brief{class} = 'lean';
+isnt((start($code, '--repo', 'demo'))[0], 0, 'repo selection is internal');
+($status, $out) = start('one@stable', 'two@other', '--worktree', 'Exact user text', '--', 'two words');
+$request = $json->decode($out);
+is_deeply([map { $_->{base} } @{$request->{tasks}}], ['stable','other'], 'each task owns its base');
+is($request->{clarification}, 'Exact user text', 'chat clarification preserved');
+is_deeply($request->{hookArgs}, ['two words'], 'hook argument kept intact');
 my $recovery = 'resume/existing';
 make_path("memory/tasks/$recovery");
 put("memory/tasks/$recovery/preflight.md", "Manually completed brief\n");
 git('add', "memory/tasks/$recovery/preflight.md");
-git('commit', '-qm', 'task artifact exists before branch');
-$outer = git('rev-parse', 'HEAD');
-is((start($recovery))[0], 0, 'recover missing product branch after external artifact commit');
-is(git('rev-parse', 'HEAD'), $outer, 'no replay of existing artifact commit');
-is(git('-C', $product, 'rev-parse', "refs/heads/$recovery"), $remote_tip, 'restored missing branch at verified base');
-is(read_all("memory/tasks/$recovery/preflight.md"), "Manually completed brief\n", 'manual preflight preserved');
+git('commit', '-qm', 'existing archive');
+git('-C', $product, 'fetch', 'origin', 'stable');
+git('-C', $product, 'remote', 'set-head', 'origin', 'stable');
+git('-C', $product, 'checkout', '-qb', $recovery, 'origin/stable');
 
 # Hand the reviewer an immutable, complete product patch even when the lead's
 # current directory is the external workspace. No Git calls by the reviewer.
@@ -273,11 +145,10 @@ git('-C', $product, 'add', '--', 'format');
 put("$product/format", "first partial implementation\nmanual edit\n");
 put($tests, "Unfinished tester report\n");
 git('-C', $product, 'remote', 'set-url', 'origin', "$tmp/unavailable");
-delete $ENV{BEERPOWERS_TASK_JSON};
 $snapshot = snapshot();
 ($status, $out) = run_cmd($^X, $handler, 'task-start', $recovery);
 is($status, 0, 'new chat resumes existing dirty task without origin or original brief');
-like($out, qr/Resume existing lean task.*MM format.*\?\? unlisted\.t/s, 'exposes staged, unstaged and untracked changes for reconciliation');
+like($out, qr/Manually completed brief/, 'reads current archive statement');
 is((start($recovery))[0], 0, 'normal entry with saved brief also routes to reconciliation');
 is_deeply(snapshot(), $snapshot, 're-entry preserves every file and both Git indexes');
 
@@ -333,7 +204,7 @@ $finish{digest} = sha256_hex(read_all($handover));
 $snapshot = snapshot();
 ($status, $out) = run_cmd($^X, $handler, 'task-start', $recovery);
 is($status, 0, 'completed pilot re-enters on legacy setup');
-like($out, qr/^Source: \Q$source\E$/m, 'returns actual reviewed revision');
+like($out, qr/review-report\.md/, 'includes completed review in task materials');
 ($status, $out) = handover_cmd('clear', \%finish);
 is($status, 0, 'last successful run and APPROVED at current revision accepted');
 like($out, qr/No changes\./, 'completed task has no pending handover update');

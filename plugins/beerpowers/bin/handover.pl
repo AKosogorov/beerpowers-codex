@@ -8,16 +8,17 @@ use File::Path qw(make_path);
 sub handover_bytes {
     my ($path) = @_;
     task_path($path);
-    die "Expected a regular handover: $path\n" if -e $path && !-f $path;
+    die "Expected a regular file: $path\n" if -e $path && !-f $path;
     return -f $path ? read_file($path) : undef;
 }
 
 sub task_intake {
-    my ($brief) = @_;
-    my ($override) = markdown_prose($brief) =~ /^Intake: (plan|stages|autonomous|design-only)$/m;
-    return $override if defined $override;
     my $charter = safe_path('.codex/team-charter.md');
-    my ($default) = -f $charter ? markdown_prose(read_file($charter)) =~ /^Intake: (plan|stages|autonomous)$/m : ();
+    my $body = -f $charter ? markdown_prose(read_file($charter)) : '';
+    my ($section) = $body =~ /^## Intake-режим[ \t]*\n(.*?)(?=^## |\z)/ms;
+    my ($default) = ($section // $body) =~ /^Intake: (plan|stages|autonomous)[ \t]*$/m;
+    return 'autonomous' if !defined($default) && ($section // '') =~ /^\*\*Сами от начала до конца/m;
+    return 'stages' if !defined($default) && ($section // '') =~ /^\*\*Стоп после каждого этапа/m;
     return $default // 'plan';
 }
 
@@ -25,24 +26,25 @@ sub resume_evidence {
     my ($product, $task) = @_;
     my ($dir) = product_evidence($task, $product);
     my $handover = handover_bytes("$dir/handover.md");
-    my $brief = read_file(task_path("$task/preflight.md"));
-    my $feature = is_feature_brief($brief) || -e task_path("$dir/feature-state.json");
-    print "Resume existing ", ($feature ? 'feature' : 'lean'), " task (read only).\nCheckout: ",
+    print "Resume existing task (read only).\nCheckout: ",
         git_output('-C', $product, 'symbolic-ref', '--short', 'HEAD'),
         "Source: ", git_output('-C', $product, 'rev-parse', 'HEAD'),
         "Handover digest: ", (defined $handover ? sha256_hex($handover) : 'missing'), "\n";
-    print "Intake: ", task_intake($brief), "\n";
+    print "Intake: ", task_intake(), "\n";
     for my $repo ('.', $product) {
         my $status = git_output('-C', $repo, 'status', '--porcelain=v1', '--ignore-submodules=none', '--untracked-files=all');
         print "Status ($repo):\n", ($status || "(clean)\n");
     }
-    print "Evidence: $task/preflight.md\n";
-    for my $name (qw(handover.md test-cases.md review-report.md), $feature ?
-            qw(feature-state.json design-brief.md early-review.md bug-log.md opponent-report.md) : ()) {
-        my $path = task_path("$dir/$name");
+    for my $name (qw(preflight.md tracker/task.md git-flow.md)) {
+        my $path = task_path("$task/$name");
         print "Evidence: $path\n" if -f $path;
     }
-    print "Reconcile the first unmet gate using commands/", ($feature ? 'feature' : 'team-lazy'), ".md.\n";
+    for my $folder ($task, $dir ne $task ? ($dir) : ()) {
+        for my $name (qw(handover.md test-cases.md review-report.md feature-state.json design-brief.md early-review.md bug-log.md opponent-report.md plan-delta.md)) {
+            my $path = task_path("$folder/$name");
+            print "Evidence: $path\n" if -f $path;
+        }
+    }
 }
 
 # Byte offsets of the actual section, excluding heading examples inside fences.
@@ -116,16 +118,17 @@ sub check_completion {
 
 sub update_handover {
     my ($product, $code, $action) = @_;
-    die "Expected handover <task> pause|check|clear\n" unless @_ == 3 && $action =~ /\A(?:pause|check|clear)\z/;
+    die "Expected handover <task> status|pause|check|clear\n" unless @_ == 3 && $action =~ /\A(?:status|pause|check|clear)\z/;
     validate_task_name($code);
+    my $task = task_path("memory/tasks/$code");
+    die "Expected task directory: $task\n" unless -d $task;
+    return resume_evidence($product, $task) if $action eq 'status';
     check_checkout('.');
     check_checkout($product);
     open my $lock, '<', '.git/config' or die ".git/config: $!\n";
     flock($lock, LOCK_EX | LOCK_NB) or die "Another task update is active\n";
-    my $task = task_path("memory/tasks/$code");
     my ($dir, $record) = product_evidence($task, $product);
-    my $file = task_path("$task/preflight.md");
-    die "Expected a saved preflight\n" unless -f $file && length git_output('ls-tree', 'HEAD', '--', $file);
+    my $brief = handover_bytes("$task/preflight.md") // '';
     my $data = parse_json($ENV{BEERPOWERS_HANDOVER_JSON} // '{}');
     die "Expected handover object\n" unless ref($data) eq 'HASH';
     my $head = task_text($data, 'head');
@@ -135,12 +138,12 @@ sub update_handover {
     if ($action ne 'pause') {
         die "Product changed; reconcile before clearing pause\n" if length working_status($product);
         die "Wrong product base in completion\n" if $record && task_text($data, 'base') ne $record->{baseSha};
-        if (is_feature_brief(read_file($file)) || -e task_path("$dir/feature-state.json")) {
+        if ((task_class($brief) // '') eq 'feature' || -e task_path("$dir/feature-state.json")) {
             my $module = File::Basename::dirname(__FILE__) . '/feature-state.pl';
             require $module;
-            feature_check_completed($dir, $head, $data, read_file($file));
+            feature_check_completed($dir, $head, $data, $brief);
         }
-        check_completion($product, $dir, $head, $data, read_file($file));
+        check_completion($product, $dir, $head, $data, $brief);
     }
     my $path = "$dir/handover.md";
     my $before = handover_bytes($path);

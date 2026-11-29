@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-export function* markupLines(text) {
+export function* markupLines(text, {allowUnclosed = false} = {}) {
   let fence;
   for (const line of text.matchAll(/^[^\r\n]+/gm)) {
     const content = line[0].replace(/^\uFEFF/, '');
@@ -10,7 +10,7 @@ export function* markupLines(text) {
     } else if (mark) fence = mark[1];
     else yield {content, start:line.index + line[0].length - content.length, end:line.index + line[0].length};
   }
-  if (fence) throw Error('Unclosed Markdown code fence around the migration target');
+  if (fence && !allowUnclosed) throw Error('Unclosed Markdown code fence around the migration target');
 }
 
 export function blocks(text, path) {
@@ -32,18 +32,23 @@ export function blocks(text, path) {
 export const engineBody = block => block.text.slice(block.text.indexOf('\n') + 1, block.text.lastIndexOf('\n')).replace(/\r$/, '').replaceAll('\r\n', '\n');
 export const digest = body => createHash('sha256').update(body).digest('hex');
 
-// Тела изменённых блоков версии 0.12.0. Используются, когда предыдущий пакет уже удалён.
+// Тела опубликованных блоков. Используются, когда предыдущий пакет уже удалён.
 const published = {
   'team-charter': {
-    'git-roles': [[4, '56ff2abc5a7603b0775613c2b7e986ff1653f57b3524c9ff4c063e652a444d2d']],
-    'task-artifacts': [[32, 'cb81a69369dc1d12bf14e9448235ec2d3d87cd6ffbeaf0f20e83da693c492bb6']],
+    'git-roles': [[4, '56ff2abc5a7603b0775613c2b7e986ff1653f57b3524c9ff4c063e652a444d2d'],
+      [4, 'be58d8557689847dd69d8b2da942163efa5e7619258c02590f2e1e52c6ccebb8']],
+    'task-artifacts': [[32, 'cb81a69369dc1d12bf14e9448235ec2d3d87cd6ffbeaf0f20e83da693c492bb6'],
+      [31, 'e997c50673579dfa5c228acab6a1547baae1765df96d33720997dff9d181b7cb']],
     'viewports-scope': [[20, '2381cdeae3e91fd78b7e256fb5ea6fc2d61ae37ed76c810aa9b8379bd67a110b']],
     'evidence-discipline': [[86, '6691d89be880903194fecf2ba9c3de6fbb097ac95b275f21c8a9cd197d46ae58']],
   },
   'team-lead': {
-    git: [[6, '73b07b6346aed124e866b5ec4256893acee26d0b75e41735174fb8084e82f1c0']],
-    'task-class': [[20, 'f943cc77d9fdabf08e4a4209c2b6ebbe76340ba15614a81ca85eb437fc2686d9']],
-    'effort-questions': [[70, '6bf69c2feffeb2530d6914eeba3b4d1598aa77b4f61d846b910d06e32eddfecd']],
+    git: [[6, '73b07b6346aed124e866b5ec4256893acee26d0b75e41735174fb8084e82f1c0'],
+      [6, 'be403ae1c0aea89623198b91b4c0f5b83c84a2ab84449db2b3eb1395f844e087']],
+    'task-class': [[20, 'f943cc77d9fdabf08e4a4209c2b6ebbe76340ba15614a81ca85eb437fc2686d9'],
+      [20, 'f5da4a5422b3799484adb5465a0a3a3f8781d7e686d1cb93237199810e750e93']],
+    'effort-questions': [[70, '6bf69c2feffeb2530d6914eeba3b4d1598aa77b4f61d846b910d06e32eddfecd'],
+      [70, '72b0388a5afd731b699001ff3331f95b33c78424f7183a2ffa1fe1684bd8ba8d']],
     gates: [[33, '2fb40d5517f579319b81c195bc0271d76d1238ab0519e1ceb29a2d9a3931b080']],
     closing: [[25, 'fc61da462070fc370ffc5b71e53c9829fc0f7ffa128564b77847a0295fed79ca']],
     'tracker-write': [[46, '596541ed711fb69e60eff2118b80d615824eb19023d0b7c05aba4b27fa17ed25']],

@@ -17,22 +17,41 @@ export function connection() {
   const cfg = fixture ? {token:'fixture', orgId:'fixture', orgType:process.env.YANDEX_TRACKER_ORG_TYPE} :
     {token:process.env.YANDEX_TRACKER_TOKEN, orgId:process.env.YANDEX_TRACKER_ORG_ID,
       orgType:process.env.YANDEX_TRACKER_ORG_TYPE};
+  let configured = Object.values(cfg).some(Boolean) || Boolean(process.env.YANDEX_TRACKER_API_HOST);
   if (!fixture) {
     const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-    for (const dir of [path.resolve('.codex'), home]) {
+    for (const dir of new Set([path.resolve('.codex'), path.resolve(home)])) {
       if (cfg.token && cfg.orgId && cfg.orgType) break;
       const file = path.join(dir, 'yandex-tracker-settings.json');
       let local;
       try { local = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
-      catch (err) { if (err.code === 'ENOENT') continue; throw new Error('Invalid Yandex Tracker settings'); }
-      for (const key of Object.keys(cfg)) if (!cfg[key] && typeof local[key] === 'string') cfg[key] = local[key];
+      catch (err) {
+        if (err.code === 'ENOENT') continue;
+        throw new Error('Не удалось прочитать настройки Яндекс Трекера ' + file + (err.code ? ' (' + err.code + ')' : ' (некорректный JSON)'));
+      }
+      configured = true;
+      if (!local || typeof local !== 'object' || Array.isArray(local))
+        throw new Error('В настройках Яндекс Трекера нужен JSON-объект: ' + file);
+      for (const key of Object.keys(cfg)) {
+        if (cfg[key] || local[key] === undefined) continue;
+        if (typeof local[key] !== 'string') throw new Error('Некорректное поле ' + key + ' в ' + file);
+        cfg[key] = local[key];
+      }
     }
   }
   if (cfg.orgType && !['cloud', 'yandex360'].includes(cfg.orgType)) throw new Error('Invalid Tracker orgType');
   let header = cfg.orgType === 'yandex360' ? 'X-Org-ID' : 'X-Cloud-Org-ID';
   let probed = Boolean(cfg.orgType);
   async function request(method, address, body, attachmentHop = false) {
-    if (!cfg.token || !cfg.orgId) throw new Error('Tracker unavailable: configure YANDEX_TRACKER_TOKEN and YANDEX_TRACKER_ORG_ID');
+    if (!configured) {
+      const error = new Error('Интеграция с Трекером не настроена. Запроси постановку задачи и комментарии.');
+      error.code = 'TRACKER_NOT_CONFIGURED';
+      throw error;
+    }
+    if (!cfg.token || !cfg.orgId) {
+      const missing = [['token',cfg.token],['orgId',cfg.orgId]].filter(([,value]) => !value).map(([key]) => key);
+      throw new Error('Не заполнены поля доступа Яндекс Трекера: ' + missing.join(', '));
+    }
     const url = new URL(address, endpoint);
     if (url.origin !== endpoint.origin || url.username || url.password)
       throw new Error('Unexpected attachment origin');
@@ -54,7 +73,8 @@ export function connection() {
     }
     if (!res.ok && !(attachmentHop && [301,302,303,307,308].includes(res.status))) {
       await res.body?.cancel();
-      throw new Error('Tracker unavailable: HTTP ' + res.status + ' (' + method + ')');
+      const reason = {401:'Трекер отклонил авторизацию',403:'Трекер отказал в доступе',404:'Объект в Трекере не найден'}[res.status] || 'Ошибка Трекера';
+      throw new Error(reason + ': HTTP ' + res.status + ' (' + method + ' ' + url.pathname + ')');
     }
     return res;
   }

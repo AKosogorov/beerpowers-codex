@@ -17,13 +17,13 @@ use JSON::PP;
 my $mode = shift // '';
 my $usage = <<'USAGE';
 workspace.pl plan|apply|doctor
-workspace.pl task-plan|task-start TASK [options]
+workspace.pl task-start TASK [options]
 workspace.pl review-diff TASK BASE_SHA TESTED_SHA
-workspace.pl handover TASK pause|check|clear
+workspace.pl handover TASK status|pause|check|clear
 workspace.pl feature-state TASK [EVENT]
 workspace.pl role-packet ROLE [PROJECT_RELATIVE_PATH...]
 USAGE
-if ($mode eq '--help' || (@ARGV == 1 && $ARGV[0] eq '--help' && $mode =~ /\A(?:plan|apply|doctor|task-plan|task-start|review-diff|handover|feature-state|role-packet)\z/)) {
+if ($mode eq '--help' || (@ARGV == 1 && $ARGV[0] eq '--help' && $mode =~ /\A(?:plan|apply|doctor|task-start|review-diff|handover|feature-state|role-packet)\z/)) {
     print $usage;
     exit 0;
 }
@@ -32,12 +32,15 @@ if ($machine_plan) {
     $mode = 'plan';
     select STDERR;  # Keep the public diagnostics separate from literal file contents.
 }
-my $task = $mode eq 'task-start' || $mode eq 'task-plan';
+if ($mode eq 'task-start') {
+    require "$Bin/task-integrations.pl";
+    run_integrated_task(@ARGV);
+}
 my $review = $mode eq 'review-diff';
 my $handover = $mode eq 'handover';
 my $feature = $mode eq 'feature-state';
 my $packet = $mode eq 'role-packet';
-my $operation = $task || $review || $handover || $packet || $feature;
+my $operation = $review || $handover || $packet || $feature;
 die "Usage: $usage"
     unless $operation || (!@ARGV && $mode =~ /\A(plan|apply|doctor)\z/);
 my $command = $ENV{BEERPOWERS_TEST_COMMAND} // '';
@@ -1142,18 +1145,14 @@ if ($review || $handover || $feature) {
     $ENV{BEERPOWERS_REPO} = $repo = $task_checkout->{name};
     $product = safe_path($task_checkout->{checkout});
     if ($review && defined $task_checkout->{baseSha} && $task_checkout->{baseSha} ne ($ARGV[1] // '')) {
-        die "Review base differs from saved Base-SHA\n";
+        die "Review base differs from selected product base\n";
     }
     print "Task product: $repo\nCheckout path: $product\n";
 }
-if ($task || $handover || $feature) {
+if ($handover || $feature) {
     require "$Bin/task-start.pl";
     require "$Bin/handover.pl";
-    if ($task) {
-        require "$Bin/task-integrations.pl";
-        stage_seven_task($product, $mode, @ARGV) || task_start($product, $mode, @ARGV);
-    }
-    elsif ($handover) { update_handover($product, @ARGV) }
+    if ($handover) { update_handover($product, @ARGV) }
     else { require "$Bin/feature-state.pl"; feature_state($product, @ARGV) }
     exit 0;
 }

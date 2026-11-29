@@ -12,7 +12,7 @@ import {branchName} from './lib/git-repositories.mjs';
 
 import { showHelp } from './lib/cli-help.mjs';
 
-showHelp('tracker.mjs adapters [read|write] | read|write OPERATION [ARGS...] | mr-comments KEY TASK MR_URL yes|no < description.md | preview|sync KEY | cached|accept KEY DIGEST', ['adapters', 'read', 'write', 'mr-comments', 'preview', 'sync', 'cached', 'accept']);
+showHelp('tracker.mjs adapters [read|write] | read|write OPERATION [ARGS...] | mr-comments KEY TASK MR_URL yes|no < description.md | preview|sync KEY', ['adapters', 'read', 'write', 'mr-comments', 'preview', 'sync']);
 
 const root = fs.realpathSync('.');
 const hash = data => createHash('sha256').update(data).digest('hex');
@@ -86,35 +86,37 @@ function invoke(file, args) {
   return JSON.parse(result.stdout);
 }
 
-function digestOf(snapshot) {
-  return snapshot && hash(JSON.stringify([snapshot.statement,snapshot.files]));
+function savedStatement(file) {
+  const stat = fs.lstatSync(file, {throwIfNoEntry:false});
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error('Expected a regular tracker statement: ' + file);
+  return fs.readFileSync(file,'utf8').replace(/\r\n/g,'\n');
 }
 
-async function inspect(dir, isCache=false) {
-  if (!fs.existsSync(dir)) return null;
-  const allowed = ['task.md','task-attachment',...(isCache ? ['plan.json'] : [])];
-  for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
-    if (!allowed.includes(entry.name) || (entry.name === 'task-attachment' ? !entry.isDirectory() : !entry.isFile()))
-      throw new Error('Unexpected file in tracker snapshot: ' + entry.name);
-  }
-  return {statement:fs.readFileSync(path.join(dir,'task.md'),'utf8').replace(/\r\n/g,'\n'),
-    files:await fingerprints(path.join(dir,'task-attachment'))};
+async function readIssue(provider,args) {
+  return provider.file ? invoke(provider.file,['read',...args]) : readYandex(args,checked);
 }
 
 // Keep headings in the description as ordinary user text. Only the exported
 // Tracker sections and metadata rows delimit semantic groups.
 function fields(statement) {
   const entries = new Map();
+  const occurrences = new Map();
   let field = 'Название';
   for (const line of statement.trimEnd().split('\n')) {
     if (line === '## Описание' || line === '## Связанные') { field = line.slice(3); continue; }
     if (/^## Комментарии — \d+$/.test(line)) { field = 'Комментарии'; continue; }
-    if ((field === 'Комментарии' || field.startsWith('Комментарий ')) && line.startsWith('### ')) {
-      field = 'Комментарий ' + line.slice(4);
+    const comment = /^### (.+ · (?:\d{4}-\d{2}-\d{2}|—))(?: · #\S+)?$/.exec(line);
+    if (comment && (field === 'Комментарии' || field.startsWith('Комментарий '))) {
+      const name = comment[1];
+      const number = (occurrences.get(name) || 0) + 1;
+      occurrences.set(name,number);
+      field = 'Комментарий ' + name + (number > 1 ? ' (' + number + ')' : '');
+      entries.set(field,'');
       continue;
     }
     const row = field === 'Название' && /^\| (.*?) \| (.*) \|$/.exec(line);
-    if (row) { if (!['Поле','Обновлена'].includes(row[1])) entries.set(row[1],row[2]); continue; }
+    if (row) { if (row[1] !== 'Поле') entries.set(row[1],row[2]); continue; }
     if (field === 'Название' && line === '|---|---|') continue;
     if (line || entries.has(field)) entries.set(field, (entries.get(field) || '') + line + '\n');
   }
@@ -122,7 +124,6 @@ function fields(statement) {
 }
 
 function changesOf(before, after) {
-  if (!before) return [];
   const changes = [];
   function compare(a,b,kind) {
     for (const name of new Set([...a.keys(),...b.keys()])) {
@@ -131,90 +132,71 @@ function changesOf(before, after) {
         before:a.get(name) ?? null, after:b.get(name) ?? null});
     }
   }
-  compare(fields(before.statement),fields(after.statement),'field');
+  if (before.statement !== null) compare(fields(before.statement),fields(after.statement),'field');
   compare(new Map(before.files),new Map(after.files),'attachment');
   return changes;
 }
 
-async function download(key,dir,provider) {
-  const rel = file => path.relative(root,path.join(dir,file)).split(path.sep).join('/');
-  const args = ['read',key,'--comments','--out',rel('task.md'),'--attachments',rel('task-attachment')];
-  if (provider.file) {
-    invoke(provider.file,args);
-    if (!fs.lstatSync(path.join(dir,'task-attachment')).isDirectory()) throw new Error('Project tracker adapter did not create the attachment directory');
-  } else await readYandex(args.slice(1), checked);
-}
-
-function replaceDirectory(stage,target) {
-  const backup = target + '.previous';
-  if (fs.existsSync(backup)) throw new Error('Inspect interrupted tracker snapshot: ' + backup);
-  const exists = fs.existsSync(target);
-  if (exists) fs.renameSync(target,backup);
-  try { fs.renameSync(stage,target); }
-  catch (err) { if (exists) fs.renameSync(backup,target); throw err; }
-  if (exists) fs.rmSync(backup,{recursive:true});
-}
-
-async function readPreview(cache,key,digest,before,{allowReplay=false}={}) {
-  const after = await inspect(cache,true);
-  if (!after) throw new Error('Preview the issue before reading its cached snapshot');
-  const plan = JSON.parse(fs.readFileSync(path.join(cache,'plan.json'),'utf8'));
-  const identity = [key,plan.baseline,digestOf(after)];
-  if (plan.adapter !== undefined) identity.push(plan.adapter);
-  if (digest !== plan.digest || digest !== hash(JSON.stringify(identity)))
-    throw new Error('Tracker preview digest mismatch');
-  if (digestOf(before) !== plan.baseline && !(allowReplay && digestOf(before) === digestOf(after)))
-    throw new Error('Saved tracker snapshot changed after preview');
+function report(key,provider,before,after,output) {
   const changes = changesOf(before,after);
-  const status = !before ? 'initial' : changes.length ? 'changed' : 'unchanged';
-  return {after,report:{key,status,changes,statement:after.statement,adapter:plan.adapter ?? 'yandex',
-    attachments:after.files.map(([name,sha256])=>({name,sha256})),digest,
-    path:path.relative(root,path.join(cache,'task.md')).split(path.sep).join('/')}};
+  const status = before.statement === null ? 'initial' : changes.length ? 'changed' : 'unchanged';
+  return {key,status,changes,statement:after.statement,adapter:provider.name,path:output};
 }
 
-async function run(action,key,digest) {
-  if (!/^[A-Z][A-Z0-9_]*-[0-9]+$/.test(key || '') || key.length > 150) throw new Error('Expected a PROJECT-NNN issue key');
-  const cacheRoot = checked('.codex/.cache/task-start');
-  const cache = checked('.codex/.cache/task-start/' + key);
-  const saved = checked('memory/tasks/' + key + '/tracker');
-  if (action === 'cached') {
-    return (await readPreview(cache,key,digest,await inspect(saved))).report;
+async function run(action,key) {
+  if (!issueKey.test(key || '') || key.length > 150) throw new Error('Expected a PROJECT-NNN issue key');
+  const provider = adapter('read');
+  const task = 'memory/tasks/' + key;
+  const saved = task + '/tracker';
+  const statementPath = saved + '/task.md';
+  const file = checked(statementPath);
+  const args = [key,'--comments'];
+  if (action === 'preview') {
+    const {statement,comments} = await readIssue(provider,args);
+    if (typeof statement !== 'string' || !statement.trim()) throw new Error('Project tracker adapter returned no statement');
+    let output = null;
+    if (fs.statSync(checked(task),{throwIfNoEntry:false})?.isDirectory()) {
+      output = '.codex/.cache/task-start/' + key + '.md';
+      const cache = checked(output);
+      fs.mkdirSync(path.dirname(cache),{recursive:true});
+      fs.writeFileSync(cache,statement);
+    }
+    const before = {statement:savedStatement(file),files:[]};
+    return {...report(key,provider,before,{statement,files:[]},output),comments};
   }
-  fs.mkdirSync(cacheRoot,{recursive:true});
-  const lock = checked('.codex/.cache/task-start/' + key + '.lock');
-  try { fs.mkdirSync(lock); } catch(err) {
-    if (err.code === 'EEXIST') throw new Error('Another tracker operation or interrupted lock: ' + lock);
-    throw err;
-  }
+
+  // Преждевременная пустая папка превратила бы неудачный первый старт в возобновление.
+  let parent = path.dirname(file);
+  while (!fs.existsSync(parent)) parent = path.dirname(parent);
+  const stage = fs.mkdtempSync(path.join(parent,'.tracker-stage-'));
+  const rel = name => path.relative(root,path.join(stage,name)).split(path.sep).join('/');
   try {
-    const before = await inspect(saved);
-    if (action !== 'accept') {
-      const provider = adapter('read');
-      await inspect(cache,true);
-      const stage = fs.mkdtempSync(path.join(cacheRoot,key + '.stage-'));
-      try {
-        await download(key,stage,provider);
-        const after = await inspect(stage);
-        const baseline = digestOf(before);
-        digest = hash(JSON.stringify([key,baseline,digestOf(after),provider.name]));
-        fs.writeFileSync(path.join(stage,'plan.json'),JSON.stringify({baseline,digest,adapter:provider.name}));
-        replaceDirectory(stage,cache);
-      } finally { fs.rmSync(stage,{recursive:true,force:true}); }
+    await readIssue(provider,[...args,'--out',rel('task.md'),'--attachments',rel('task-attachment')]);
+    const freshText = checked(rel('task.md'));
+    const freshDir = checked(rel('task-attachment'));
+    const statement = savedStatement(freshText);
+    if (!statement?.trim() || !fs.lstatSync(freshDir,{throwIfNoEntry:false})?.isDirectory())
+      throw new Error('Project tracker adapter did not save the statement and attachment directory');
+    const files = await fingerprints(freshDir);
+    const target = checked(saved + '/task-attachment');
+    const before = {statement:savedStatement(file),files:await fingerprints(target)};
+    const result = report(key,provider,before,{statement,files},statementPath);
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    // Посторонние документы в tracker/ не входят в выгрузку.
+    const previous = path.join(stage,'previous-attachments');
+    const replaceFiles = !fs.existsSync(target) || result.changes.some(c => c.kind === 'attachment');
+    if (replaceFiles && fs.existsSync(target)) fs.renameSync(target,previous);
+    let installed = false;
+    try {
+      if (replaceFiles) { fs.renameSync(freshDir,target); installed = true; }
+      if (statement !== before.statement) fs.renameSync(freshText,file);
+    } catch (err) {
+      if (installed) fs.renameSync(target,freshDir);
+      if (fs.existsSync(previous)) fs.renameSync(previous,target);
+      throw err;
     }
-    const {after,report} = await readPreview(cache,key,digest,before,{allowReplay:action === 'accept'});
-    if (action !== 'preview' && report.status !== 'unchanged') {
-      fs.mkdirSync(path.dirname(saved),{recursive:true});
-      const stage = fs.mkdtempSync(saved + '.stage-');
-      try {
-        fs.copyFileSync(path.join(cache,'task.md'),path.join(stage,'task.md'));
-        fs.cpSync(path.join(cache,'task-attachment'),path.join(stage,'task-attachment'),{recursive:true});
-        if (digestOf(await inspect(stage)) !== digestOf(after)) throw new Error('Tracker cache changed during copy');
-        replaceDirectory(stage,saved);
-      } finally { fs.rmSync(stage,{recursive:true,force:true}); }
-    }
-    if (action !== 'preview') report.path = path.relative(root,path.join(saved,'task.md')).split(path.sep).join('/');
-    return report;
-  } finally { fs.rmdirSync(lock); }
+    return {...result,attachments:files.map(([name,sha256]) => ({name,sha256}))};
+  } finally { fs.rmSync(stage,{recursive:true,force:true}); }
 }
 
 try {
@@ -233,8 +215,8 @@ try {
       await write(args,checked);
     }
   } else {
-    if (!['sync','preview','cached','accept'].includes(action) || args.length !== (['accept','cached'].includes(action) ? 2 : 1))
-      throw new Error('Expected read|preview|sync KEY, cached|accept KEY DIGEST, adapters [read|write], or write OPERATION');
+    if (!['sync','preview'].includes(action) || args.length !== 1)
+      throw new Error('Expected read|preview|sync KEY, adapters [read|write], or write OPERATION');
     console.log(JSON.stringify(await run(action,...args)));
   }
-} catch(err) { console.error(err.message); process.exitCode = 1; }
+} catch(err) { console.error(err.message); process.exitCode = err.code === 'TRACKER_NOT_CONFIGURED' ? 2 : 1; }

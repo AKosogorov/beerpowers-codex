@@ -6,7 +6,7 @@ import {parseArgs} from 'node:util';
 import {connection, issueKey} from './yandex-tracker-api.mjs';
 import {filename, fingerprints} from './tracker-attachments.mjs';
 
-function render(issue, comments) {
+function render(issue, comments, total) {
   const display = v => String(v?.display || v?.key || v?.id || '—').replace(/[\r\n]+/g, ' ');
   const date = v => v ? String(v).slice(0,10) : '—';
   const lines = ['# ' + issue.key + ' · ' + String(issue.summary || '').replace(/[\r\n]+/g,' '),'',
@@ -20,10 +20,11 @@ function render(issue, comments) {
   const links = [issue.parent,...(issue.links || []).map(link => link.object)].filter(Boolean);
   if (links.length) lines.push('## Связанные','',...links.map(link => '- ' + (link.key || link.id)), '');
   if (comments.length) {
-    lines.push('## Комментарии — ' + comments.length,'');
-    for (const c of comments) lines.push('### ' + display(c.createdBy) + ' · ' + date(c.createdAt) + ' · #' + c.id,'',(c.text || '').trim(),'');
+    const count = comments.length < total ? 'показаны последние ' + comments.length + ' из ' + total : total;
+    lines.push('## Комментарии — ' + count,'');
+    for (const c of comments) lines.push('### ' + display(c.createdBy) + ' · ' + date(c.createdAt),'',(c.text || '').trim(),'');
   }
-  return lines.join('\n').replace(/\r\n/g,'\n') + '\n';
+  return lines.join('\n').replace(/\r\n/g,'\n').replace(/\n{3,}/g,'\n\n').trimEnd() + '\n';
 }
 
 async function issueOf(api,key,route) {
@@ -82,7 +83,7 @@ export async function read(args, checked) {
   if (values.json && !values.attachments && !values.out) return issue;
   const all = wantsComments && !values.json ? await commentsOf(client.api,route) : [];
   const comments = limit ? all.slice(-limit) : all;
-  const statement = issue ? render(issue,comments) : null;
+  const statement = issue ? render(issue,comments,all.length) : null;
   const target = values.out && checked(values.out);
   if (target) {
     fs.mkdirSync(path.dirname(target),{recursive:true});

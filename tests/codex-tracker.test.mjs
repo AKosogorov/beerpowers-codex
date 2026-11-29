@@ -130,7 +130,7 @@ async function fixture(t) {
       return send(200,[...state.files.keys()].map((name,i)=>({id:i+1,name,content:'/download/' + i})));
     }
     if (url.pathname.startsWith('/download/')) {
-      if (state.broken) return send(503,{});
+      if (state.broken === url.pathname) return send(503,{});
       res.writeHead(302,{location:'/storage/' + url.pathname.split('/').pop()});
       return res.end();
     }
@@ -207,26 +207,28 @@ test('explicit comment request sends immediately and replay returns the prior re
   assert.deepEqual(await run(...remove,'--confirm',deletion.digest),removed);
 });
 
-test('snapshot preview, paginated comments, unchanged resume and semantic delta',async t=>{
+test('new preview only reads text, repeat preview compares one flat file and sync always fetches fresh data', async t => {
   const {directory,state,run,saved} = await fixture(t);
   for (let id=2;id<=52;id++) state.comments.push({id,text:'Комментарий ' + id,createdBy:{display:'Тест'}});
   const first = await run('preview',key);
   assert.equal(first.status,'initial');
   assert.match(first.statement,/Комментарий 52/);
-  assert.match(first.path,/^\.codex\/\.cache\/task-start\//);
-  assert.ok(fs.existsSync(path.join(directory,first.path)));
+  assert.deepEqual(fs.readdirSync(directory),[]);
+  assert.ok(state.requests.every(route => !/attachments|download/.test(route)));
+  fs.mkdirSync(path.dirname(saved),{recursive:true});
+  const noPrevious = await run('preview',key);
+  assert.equal(noPrevious.status,'initial');
+  assert.equal(noPrevious.path,'.codex/.cache/task-start/' + key + '.md');
+  assert.deepEqual(fs.readdirSync(path.dirname(path.join(directory,noPrevious.path))),[key + '.md']);
   assert.equal(fs.existsSync(saved),false);
-  const requests = state.requests.length;
-  assert.deepEqual(await run('cached',key,first.digest),first);
-  assert.equal(state.requests.length,requests);
-  assert.equal(fs.existsSync(saved),false);
-  const accepted = await run('accept',key,first.digest);
-  assert.equal(accepted.status,'initial');
-  const statement = fs.readFileSync(path.join(saved,'task.md'),'utf8');
-  assert.equal(first.statement,statement);
-  state.issue.updatedAt = '2026-02-02';
+
+  const initial = await run('sync',key);
+  assert.equal(initial.status,'initial');
+  assert.deepEqual(initial.changes.map(c=>[c.name,c.action]),[['макет 1.txt','added']]);
+  const file = path.join(saved,'task.md');
+  const original = fs.readFileSync(file,'utf8');
+  assert.equal(original,first.statement);
   assert.equal((await run('sync',key)).status,'unchanged');
-  assert.equal(fs.readFileSync(path.join(saved,'task.md'),'utf8'),statement);
   state.issue.description += ' Только за неделю.';
   state.issue.assignee.display = 'Анна';
   state.issue.status.display = 'В работе';
@@ -234,44 +236,84 @@ test('snapshot preview, paginated comments, unchanged resume and semantic delta'
   state.comments.pop();
   state.files.set('макет 1.txt','замена');
   state.files.set('схема.txt','новая');
+  state.requests.length = 0;
   const preview = await run('preview',key);
   assert.equal(preview.status,'changed');
   assert.deepEqual(new Set(preview.changes.map(c=>c.name)),new Set(['Описание','Статус','Исполнитель',
-    'Комментарий Тест · 2026-02-01 · #1','Комментарий Тест · — · #52','макет 1.txt','схема.txt']));
-  assert.equal(fs.readFileSync(path.join(saved,'task.md'),'utf8'),statement);
-  await run('accept',key,preview.digest);
+    'Комментарий Тест · 2026-02-01','Комментарий Тест · — (51)']));
+  assert.ok(state.requests.every(route => !/attachments|download/.test(route)));
+  assert.equal(fs.readFileSync(file,'utf8'),original);
+  assert.equal(fs.readFileSync(path.join(directory,preview.path),'utf8'),preview.statement);
+  fs.writeFileSync(path.join(saved,'note.md'),'Решение команды');
+  state.issue.description += ' Сначала новые.';
+  const updated = await run('sync',key);
+  assert.match(updated.statement,/Сначала новые/);
+  assert.deepEqual(updated.changes.filter(c=>c.kind === 'attachment').map(c=>[c.name,c.action]),
+    [['макет 1.txt','changed'],['схема.txt','added']]);
   assert.equal(fs.readFileSync(path.join(saved,'task-attachment','макет 1.txt'),'utf8'),'замена');
-  state.files.delete('макет 1.txt');
+  state.files.clear();
   const removed = await run('sync',key);
-  assert.equal(removed.changes[0].action,'removed');
-  assert.equal(fs.existsSync(path.join(saved,'task-attachment','макет 1.txt')),false);
+  assert.deepEqual(removed.changes.map(c=>c.action),['removed','removed']);
+  assert.deepEqual(fs.readdirSync(path.join(saved,'task-attachment')),[]);
+  assert.equal(fs.readFileSync(path.join(saved,'note.md'),'utf8'),'Решение команды');
 });
 
-test('access errors, failed attachment and changed cache preserve last accepted snapshot',async t=>{
+test('an API error and a partial attachment download leave the former export intact', async t => {
   const {run,saved,state,directory} = await fixture(t);
+  state.denied = true;
+  await assert.rejects(run('sync',key),/отказал в доступе: HTTP 403/);
+  assert.deepEqual(fs.readdirSync(directory),[]);
+  state.denied = false;
+  await assert.rejects(run('preview','TEST-99'),/не найден: HTTP 404.*TEST-99/);
   await run('sync',key);
   const file = path.join(saved,'task.md');
   const original = fs.readFileSync(file,'utf8');
-  state.denied = true;
-  await assert.rejects(run('preview',key),/HTTP 403/);
-  state.denied = false;
-  state.broken = true;
+  state.issue.summary = 'Поменялось';
+  state.files.set('макет 1.txt','замена');
+  state.files.set('сломано.txt','');
+  state.broken = '/download/1';
   await assert.rejects(run('sync',key),/HTTP 503/);
   assert.equal(fs.readFileSync(file,'utf8'),original);
+  assert.equal(fs.readFileSync(path.join(saved,'task-attachment','макет 1.txt'),'utf8'),'fixture attachment');
+  assert.deepEqual(fs.readdirSync(path.join(saved,'task-attachment')),['макет 1.txt']);
   state.broken = false;
   state.files.set('../bad','no');
   await assert.rejects(run('sync',key),/Unsafe attachment/);
-  state.files.delete('../bad');
-  state.issue.summary = 'Поменялось';
-  const preview = await run('preview',key);
-  fs.appendFileSync(file,'manual edit\n');
-  await assert.rejects(run('cached',key,preview.digest),/changed after preview/);
-  await assert.rejects(run('accept',key,preview.digest),/changed after preview/);
-  fs.writeFileSync(file,original);
-  fs.appendFileSync(path.join(directory,preview.path),'cache edit\n');
-  await assert.rejects(run('cached',key,preview.digest),/digest mismatch/);
-  await assert.rejects(run('accept',key,preview.digest),/digest mismatch/);
   assert.equal(fs.readFileSync(file,'utf8'),original);
+  assert.deepEqual(fs.readdirSync(saved).sort(),['task-attachment','task.md']);
+});
+
+test('Codex resolves credentials field-by-field and distinguishes missing integration, invalid settings and denied access', async t => {
+  const {directory,run,env} = await fixture(t);
+  delete env.YANDEX_TRACKER_API_HOST;
+  const profile = path.join(directory,'profile');
+  const project = path.join(directory,'.codex');
+  fs.mkdirSync(profile);
+  fs.mkdirSync(project);
+  env.CODEX_HOME = profile;
+  const settings = 'yandex-tracker-settings.json';
+  const read = () => run('read',key,'--comments');
+  await assert.rejects(read,err => err.code === 2 && /не настроена/.test(err.stderr));
+  fs.writeFileSync(path.join(project,settings),'{}');
+  await assert.rejects(read,err => err.code === 1 && /token, orgId/.test(err.stderr));
+  fs.writeFileSync(path.join(profile,settings),'{');
+  await assert.rejects(read,err => err.code === 1 && err.stderr.includes(path.join(profile,settings)) && /JSON/.test(err.stderr));
+  fs.writeFileSync(path.join(profile,settings),JSON.stringify({token:'synthetic-profile',orgId:'profile-org'}));
+  fs.writeFileSync(path.join(project,settings),JSON.stringify({orgId:'project-org',orgType:'yandex360'}));
+  const probe = path.join(directory,'mock-transport.mjs');
+  fs.writeFileSync(probe,[
+    "import assert from 'node:assert/strict';",
+    "globalThis.fetch = async (url,options) => {",
+    "  assert.equal(options.headers.Authorization, 'OAuth ' + (process.env.YANDEX_TRACKER_TOKEN || 'synthetic-profile'));",
+    "  assert.equal(options.headers['X-Org-ID'],'project-org');",
+    "  return new Response('{}',{status:403});",
+    "};"
+  ].join('\n'));
+  for (const token of [null,'synthetic-env']) {
+    if (token) env.YANDEX_TRACKER_TOKEN = token;
+    const child = exec(process.execPath,['--import','./mock-transport.mjs',tool,'read',key],{cwd:directory,env});
+    await assert.rejects(child,err => err.code === 1 && /HTTP 403/.test(err.stderr) && !/TOKEN|synthetic-|orgId/.test(err.stderr));
+  }
 });
 
 test('explicit QA comment uploads its checklist and replay sends it only once',async t=>{

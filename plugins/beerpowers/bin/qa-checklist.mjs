@@ -1,9 +1,10 @@
 // Готовит чеклист приёмки по постановке и фактическому состоянию checkout.
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { checkout, reportLines, reviewed } from './publication.mjs';
-import { discover, git, safe, taskData } from './lib/git-repositories.mjs';
+import { discover, git, safe, taskData, taskProducts } from './lib/git-repositories.mjs';
+import { preflightClass } from './lib/task-brief.mjs';
 
 const usage = 'Usage: qa-checklist.mjs TASK < tester.json | qa-checklist.mjs --status TASK';
 const prefix = '<!doctype html><!-- beerpowers:qa-checklist --><html lang="ru">';
@@ -14,13 +15,15 @@ function field(text) {
 }
 function checklist(task, statusOnly) {
   const repos = discover();
-  const {dir, saved} = taskData(task);
+  const data = taskData(task);
+  const {dir} = data;
   const brief = safe(dir + '/preflight.md');
-  if (!existsSync(brief)) return {status:'skipped', reason:'no-preflight'};
-  const cls = [...readFileSync(brief, 'utf8').matchAll(/^Класс:\s*([^\s.]+)/gm)].at(-1)?.[1];
-  if (['trivial','тривиальная'].includes(cls)) return {status:'skipped', reason:'trivial'};
-  if (!cls) throw Error('Missing task class');
-  const names = saved.repos?.map(row => row.name) ?? (repos.length === 1 ? [repos[0].name] : []);
+  if (existsSync(brief)) {
+    if (preflightClass(readFileSync(brief, 'utf8')) === 'trivial') return {status:'skipped', reason:'trivial'};
+  } else if (!existsSync(safe(dir)) || readdirSync(safe(dir)).every(name => name === 'git-flow.md')) {
+    return {status:'skipped', reason:'no-preflight'};
+  }
+  const names = taskProducts(repos, task, data).map(repo => repo.name);
   if (!names.length || new Set(names).size !== names.length) throw Error('Missing or ambiguous task product scope');
   const file = dir + '/' + basename(task) + '-qa.html', target = safe(file);
   const revisions = Object.create(null);

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { cleanupTaskCode } from './cleanup-paths.mjs';
 import { markupLines } from './markdown-engine.mjs';
 
-export function fail(message) { throw new Error(message); }
+export function fail(message, exitCode = 1) { throw Object.assign(new Error(message), {exitCode}); }
 export const root = fs.realpathSync.native('.');
 export const modes = ['main-default', 'dev-default', 'custom'];
 
@@ -73,8 +73,18 @@ export function discover() {
   if (!repos.length) fail('No Git products under projects/');
   return repos.sort((a, b) => a.name.localeCompare(b.name));
 }
-export function remoteState(repo) {
-  const refs = git(safe(repo.path), ['ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/*']);
+export function remoteState(repo, { allowCached = false } = {}) {
+  const cwd = safe(repo.path);
+  const refs = git(cwd, ['ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/*'], allowCached);
+  if (refs === null) {
+    const symbolic = git(cwd, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], true);
+    const heads = new Map();
+    for (const line of git(cwd, ['for-each-ref', '--format=%(objectname)%09%(refname:strip=3)', 'refs/remotes/origin']).split('\n')) {
+      const [sha, branch] = line.split('\t');
+      if (branch && branch !== 'HEAD') heads.set(branch, sha);
+    }
+    return {defaultBranch: symbolic?.replace(/^origin\//, '') ?? null, heads, cached: true};
+  }
   const defaultBranch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(refs)?.[1];
   if (!defaultBranch) fail('Cannot resolve origin HEAD for ' + repo.name);
   const heads = new Map();
@@ -86,10 +96,10 @@ export function remoteState(repo) {
 }
 export function profileDetails(repo, state) {
   const releases = ['master', 'main'].filter(b => state.heads.has(b));
-  if (repo.profile === 'dev-default' && (state.defaultBranch !== 'dev' || releases.length !== 1)) {
-    fail('dev-default requires origin HEAD dev and one release branch (master or main): ' + repo.name);
-  }
-  return { defaultBranch: state.defaultBranch, release: repo.profile === 'dev-default' ? releases[0] : null };
+  const dev = repo.profile === 'dev-default';
+  const details = { defaultBranch: state.defaultBranch, release: dev && releases.length === 1 ? releases[0] : null };
+  if (dev && !details.release) details.releaseNote = 'Уточни цель выпуска: ожидается одна ветка main или master на origin.';
+  return details;
 }
 // Use advertised refs for the current default; the last ten first-parent commits
 // distinguish a main-based flow from a release branch fed by dev merges.
@@ -164,11 +174,30 @@ export function taskData(code, { legacy = false } = {}) {
       if (cells[0] === 'Репозиторий' && cells[1] === 'База') { table = true; continue; }
       if (table && !/^:?-+:?$/.test(cells[0])) {
         if (rows.has(cells[0])) fail('Duplicate git-flow row: ' + cells[0]);
-        rows.set(cells[0], { base: /^[—-]?$/.test(cells[1]) ? null : branchName(cells[1]), releaseMode: cells[2] });
+        rows.set(cells[0], { base: /^[—-]?$/.test(cells[1]) ? null : branchName(cells[1]),
+          releaseMode: cells[2] && !/^[—-]$/.test(cells[2]) ? cells[2] : null });
       }
     }
     const section = /^## Зависимости\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(content)?.[1];
-    if (section && !dependencies.length) dependencies = [...section.matchAll(/`([A-Za-z0-9._/-]+)`/g)].map(m => m[1]);
+    if (section && !dependencies.length) {
+      const found = new Set();
+      for (const line of section.split(/\r?\n/)) {
+        for (const match of line.matchAll(/`([A-Za-z0-9][\w./-]*)`|\b([A-Z][A-Z0-9_]*-\d+)\b/g)) {
+          const name = match[1] ?? match[2];
+          if (name === code || rows.has(name) || !cleanupTaskCode(name) || fs.existsSync(safe('projects/' + name + '/.git'))) continue;
+          // Парная задача может стартовать после этой; простое упоминание кода не задаёт порядок.
+          const before = line.slice(0, match.index);
+          const after = line.slice(match.index + match[0].length);
+          const explicitOrder = /^\s*[,—-]?\s*(?:м[её]ржится|вливается) (?:раньше|первой)/iu.test(after);
+          const predecessor = /(?:зависит от|поверх|раст[её]т от|предшественник[а]?)\s*(?:(?:ветки|задачи)\s+)?[—:-]?\s*$/iu.test(before);
+          const namedBase = [...rows.values()].some(r => r.base === name) && /(?:поверх|раст[её]т от)/iu.test(before);
+          const taskName = /^[A-Z][A-Z0-9_]*-\d+$/.test(name) || fs.existsSync(safe('memory/tasks/' + name)) ||
+            /(?:задачи|предшественника?)\s*$/iu.test(before) || /м[её]ржится после неё/iu.test(after);
+          if (explicitOrder || (taskName && (predecessor || namedBase))) found.add(name);
+        }
+      }
+      dependencies = [...found];
+    }
   }
   return { dir, file, saved, rows, dependencies, pins };
 }
@@ -195,6 +224,11 @@ export function checkedOut(repo, code) {
 export function localSha(repo, ref) {
   return git(safe(repo.path), ['rev-parse', '--verify', '-q', ref + '^{commit}'], true);
 }
+export function taskProducts(repos, code, data = taskData(code)) {
+  const named = new Set([...(data.saved.repos ?? []).map(r => r.name), ...data.rows.keys(), ...data.pins.keys()]);
+  return repos.filter(repo => named.has(repo.name) || fs.existsSync(safe(data.dir + '/repos/' + repo.name)) ||
+    localSha(repo, 'refs/heads/' + code) || localSha(repo, 'refs/remotes/origin/' + code));
+}
 export function taskCheckout(repo, code, record, pinned) {
   const checkout = checkedOut(repo, code);
   if (!checkout) return null;
@@ -205,7 +239,7 @@ export function taskCheckout(repo, code, record, pinned) {
   }
   return checkout;
 }
-export function resolveLocal(repo, code) {
+export function resolveLocal(repo, code, { requireBase = true } = {}) {
   const { rows, saved, pins } = taskData(code);
   const record = saved.repos?.find(r => r.name === repo.name);
   if (saved.repos && !record) fail('Product missing from task: ' + repo.name);
@@ -213,15 +247,21 @@ export function resolveLocal(repo, code) {
   const pinned = pins.get(repo.name) ?? pins.get(undefined) ?? record?.baseSha;
   const checkout = taskCheckout(repo, code, record, pinned);
   if (!checkout) fail('Task branch not checked out: ' + code + ' in ' + repo.name);
-  const remoteDefault = git(safe(repo.path), ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], true)?.replace(/^origin\//, '');
-  const base = branchName(rows.get(repo.name)?.base || record?.base || (repo.profile !== 'custom' && remoteDefault));
+  let base = rows.get(repo.name)?.base || record?.base;
+  if (!base && repo.profile !== 'custom') {
+    const cwd = safe(repo.path);
+    const advertised = git(cwd, ['ls-remote', '--symref', 'origin', 'HEAD'], true);
+    base = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(advertised ?? '')?.[1] ??
+      git(cwd, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], true)?.replace(/^origin\//, '');
+  }
+  if (base) branchName(base);
   let baseSha = pinned;
-  if (!baseSha) {
+  if (base && !baseSha) {
     const tip = localSha(repo, 'refs/remotes/origin/' + base) || localSha(repo, 'refs/heads/' + base);
     if (tip) baseSha = git(safe(checkout), ['merge-base', 'HEAD', tip], true);
   }
-  if (!baseSha) fail('Local base unavailable: ' + base);
-  return { ...repo, checkout, base, baseSha, target: base,
+  if (requireBase && (!base || !baseSha)) fail('Local base unavailable: ' + (base || repo.name));
+  return { ...repo, checkout, base, baseSha: baseSha ?? null, target: base,
     baseFromProfile: !rows.get(repo.name)?.base && repo.profile !== 'custom' && !record?.override };
 }
 export function mergeEvidence(repo, head, target) {

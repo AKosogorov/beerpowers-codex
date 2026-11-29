@@ -109,6 +109,11 @@ for my $name (qw(api web)) {
         in_flight => 'Design pending', blockers => 'none', next => 'finish design'), 0, "record separate pause for $name");
 }
 ok(!-e "$dir/handover.md" && !-e "$dir/feature-state.json", 'no shared execution state');
+put("$dir/review-report.md", "# Сохранённое общее ревью\n");
+my ($status, $evidence) = route('api', 'handover', $code, 'status');
+is($status, 0, 'читает состояние выбранного проекта');
+like($evidence, qr!^Evidence: \Q$dir\E/review-report.md$!m, 'видно прежнее общее ревью');
+like($evidence, qr!^Evidence: \Q$dir\E/repos/api/handover.md$!m, 'видна пауза выбранного проекта');
 my $web = "$dir/repos/web";
 my $api = "$dir/repos/api";
 my $other_state = bytes("$web/feature-state.json");
