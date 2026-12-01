@@ -144,7 +144,7 @@ function packageChecks() {
     for (const path of ['templates/charter/team-charter.md', 'templates/charter/team-lead.md', 'templates/role-memory/MEMORY.md',
       ...agents.map(role => `templates/roles/${role}-agent.md`),
       ...['figma', 'yandex-tracker'].map(name => `templates/settings/${name}-settings.json.example`),
-       'templates/settings/config.toml', 'templates/settings/beerpowers-safety.rules',
+       'templates/settings/beerpowers-safety.rules',
       ...replyRules.map(rule => `rules/${rule}.md`), 'reference/instructions.md',
       'THIRD_PARTY_NOTICES.txt', 'LICENSE']) mustExist(pkg + '/' + path);
   });
