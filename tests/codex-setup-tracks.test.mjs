@@ -289,31 +289,52 @@ test('setup previews and installs the workspace safety policy without overwritin
   const rules = '.codex/rules/beerpowers-safety.rules';
   const fresh = fixture(t);
   const plan = fresh.setup('plan');
-  for (const path of [config, rules]) {
-    assert.ok(plan.includes('CREATE ' + path));
-    assert.equal(fresh.has(path), false);
-  }
+  assert.ok(plan.includes('CREATE ' + rules));
+  assert.ok(!plan.includes(config));
+  assert.equal(fresh.has(rules), false);
   fresh.setup('apply');
-  assert.match(fresh.read(config), /^default_permissions = "beerpowers"$/m);
-  assert.match(fresh.read(config), /^"\*\*\/\.env\.\*" = "deny"$/m);
+  assert.equal(fresh.has(config), false);
   assert.match(fresh.read(rules), /"migrate:fresh", "migrate:reset", "db:wipe"/);
   assert.doesNotMatch(fresh.read(rules), /shop-backend/);
   assert.match(fresh.setup('apply'), /^No changes\.$/m);
   assert.deepEqual(fresh.update().changes, []);
-  for (const path of [config, rules]) rmSync(join(fresh.root, path));
+  rmSync(join(fresh.root, rules));
+  const legacy = `default_permissions = "beerpowers"
+
+[permissions.beerpowers]
+extends = ":workspace"
+
+[permissions.beerpowers.filesystem]
+glob_scan_max_depth = 8
+"~/.ssh" = "deny"
+
+[permissions.beerpowers.filesystem.":workspace_roots"]
+".env" = "deny"
+".env.*" = "deny"
+"**/.env" = "deny"
+"**/.env.*" = "deny"
+`.replaceAll('\n', '\r\n');
+  fresh.put(config, legacy);
   const upgrade = fresh.update();
   assert.deepEqual(upgrade.changes.map(change => change.path).sort(), [config, rules]);
   fresh.node('update.mjs', 'apply', upgrade.planId);
   assert.deepEqual(fresh.update().changes, []);
 
+  assert.equal(fresh.read(config), '');
+
   const existing = fixture(t);
-  const manual = 'model = "project-model"\r\n';
+  const manual = legacy + '# project setting\r\n';
   existing.put(config, manual);
   assert.match(existing.setup('plan'), /Existing \.codex\/config\.toml/);
   existing.setup('apply');
   assert.equal(existing.read(config), manual);
   assert.equal(existing.read(rules), fresh.read(rules));
-  assert.match(existing.update().advisories.join('\n'), /\.codex\/config\.toml.*beerpowers/);
+  assert.match(existing.update().advisories.join('\n'), /retired beerpowers profile/);
+
+  const unrelated = 'model = "project-model"\r\n';
+  existing.put(config, unrelated);
+  assert.deepEqual(existing.update().advisories ?? [], []);
+  assert.equal(existing.read(config), unrelated);
 });
 
 test('setup preserves the existing gate notes for both school landing products', t => {

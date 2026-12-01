@@ -13,6 +13,7 @@ BEGIN { $0 = Cygwin::win_to_posix_path($0) if $^O eq 'cygwin' && $0 =~ /\\/ }
 use FindBin qw($Bin);
 use Fcntl qw(:DEFAULT :flock SEEK_END);
 use JSON::PP;
+use Digest::SHA qw(sha256_hex);
 
 my $mode = shift // '';
 my $usage = <<'USAGE';
@@ -674,12 +675,16 @@ seed($git_file, $json->encode($git_settings), sub {1});
 push @changes, [$git_file, read_file($git_file), $json->encode($git_settings), 'replace'] if $profile_add;
 unless ($doctor) {
     my $config = safe_path('.codex/config.toml');
-    my $profile = read_file("$Bin/../templates/settings/config.toml");
-    if (-f $config && read_file($config) =~ s/\r\n/\n/gr ne $profile =~ s/\r\n/\n/gr) {
-        my $message = "Existing $config kept. Check the active profile against the beerpowers template (templates/settings/config.toml).";
-        $machine_plan ? push(@advisories, $message) : print "$message\n";
+    if (-f $config) {
+        my $current = read_file($config);
+        # Точная копия прежнего шаблона, включая варианты с CRLF.
+        if (sha256_hex($current =~ s/\r\n/\n/gr) eq 'e709369e025f776e0109518dd9d2007f6c2d389c78c81267b57bb1b8414357f2') {
+            push @changes, [$config, $current, '', 'replace'];
+        } elsif ($current =~ /^\s*default_permissions\s*=\s*["']beerpowers["']/m) {
+            my $message = "Existing $config selects the retired beerpowers profile. Review the project settings.";
+            $machine_plan ? push(@advisories, $message) : print "$message\n";
+        }
     }
-    seed($config, $profile, sub {1});
     seed('.codex/rules/beerpowers-safety.rules',
         read_file("$Bin/../templates/settings/beerpowers-safety.rules"), sub {1});
 }
